@@ -38,6 +38,8 @@ import api from '@/lib/api';
 import { printPatientReceipt } from '@/lib/print-receipt';
 import { formatMRN } from '@/lib/mrn';
 import { patientSchema, type PatientFormData } from '@/lib/patient-registration-schema';
+import { DateInput } from '@/components/ui/date-input';
+import { karachiToday } from '@/lib/karachi-date';
 
 
 const formatCnic = (value: string) => {
@@ -115,6 +117,14 @@ const ROOM_TYPES = [
   { value: 'EMERGENCY', label: 'Emergency' },
 ];
 
+/**
+ * Roles allowed to register a patient on a past date — a registration written
+ * on paper earlier and entered now. Mirrors BACKDATE_ROLES in
+ * common/utils/backdate.util.ts, which enforces it; this copy only decides
+ * whether to offer the field. Every use is written to the audit log.
+ */
+const BACKDATE_ROLES = ['MASTER_ADMIN', 'SUPER_ADMIN', 'HOSPITAL_ADMIN', 'REGISTRATION_STAFF_MANAGER'];
+
 export default function RegisterPatientPage() {
   const [submitting, setSubmitting] = useState(false);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
@@ -144,8 +154,15 @@ export default function RegisterPatientPage() {
   const { selectedHospital } = useHospitalStore();
 
   // Check if user has access to register patients
-  const allowedRoles = ['SUPER_ADMIN', 'HOSPITAL_ADMIN', 'REGISTRATION_STAFF', 'DOCTOR', 'MAIN_PHARMACY_MANAGER', 'SUB_PHARMACY_MANAGER'];
+  const allowedRoles = ['SUPER_ADMIN', 'HOSPITAL_ADMIN', 'REGISTRATION_STAFF', 'REGISTRATION_STAFF_MANAGER', 'DOCTOR', 'MAIN_PHARMACY_MANAGER', 'SUB_PHARMACY_MANAGER'];
   const hasAccess = user && allowedRoles.includes(user.role);
+
+  // Registration date — managers and admins only; empty means today.
+  const canBackdate = !!user && BACKDATE_ROLES.includes(user.role);
+  const [registrationDate, setRegistrationDate] = useState('');
+  // The server refuses a future date too; catching it here keeps the desk from
+  // losing a filled-in form to a round trip.
+  const isFutureDate = !!registrationDate && registrationDate > karachiToday();
 
   const currentHospitalId = user?.hospitalId || selectedHospital?.id;
 
@@ -339,6 +356,10 @@ export default function RegisterPatientPage() {
         ward: data.roomId || data.ward || undefined,
         bed: data.bedId || data.bed || undefined,
         attendingDoctorId: data.attendingDoctorId || undefined,
+        // An indoor registration admits to a bed now, so it is never backdated.
+        ...(canBackdate && registrationDate && data.visitType !== 'WARD_INDOOR'
+          ? { registrationDate }
+          : {}),
       };
 
       // For SUPER_ADMIN, pass hospitalId as query param
@@ -378,6 +399,9 @@ export default function RegisterPatientPage() {
       setLastRegisteredPrinted(print);
       setLastPrintError({ mrn: formatMRN(patient.nrNumber), error: '' });
       form.reset();
+      // Cleared deliberately, as on the lab order screen: a backdate is per
+      // registration, and carrying it into the next one would misdate it.
+      setRegistrationDate('');
       setSelectedFee('');
       setSelectedBedRate('');
     } catch (error: any) {
@@ -959,13 +983,54 @@ export default function RegisterPatientPage() {
                 )}
               </div>
 
+              {/* Registration date — managers and admins only. Hidden entirely
+                  for desk staff, who cannot backdate. */}
+              {canBackdate && (
+                <div className="space-y-2 rounded-md border p-4">
+                  <p className="text-sm font-medium">Registration Date</p>
+                  {visitType === 'WARD_INDOOR' ? (
+                    <p className="text-xs text-muted-foreground">
+                      A Ward/Indoor registration admits the patient to a bed now, so it is always dated today.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <DateInput
+                          value={registrationDate}
+                          onChange={setRegistrationDate}
+                          placeholder="Today"
+                          aria-label="Registration date"
+                          className="w-52"
+                          withCalendar
+                        />
+                        {registrationDate && (
+                          <Button type="button" variant="ghost" size="sm" onClick={() => setRegistrationDate('')}>
+                            Use today
+                          </Button>
+                        )}
+                      </div>
+                      {isFutureDate && (
+                        <p className="text-xs text-rose-600">
+                          A patient cannot be registered on a future date.
+                        </p>
+                      )}
+                      <p className="text-xs text-muted-foreground">
+                        {registrationDate
+                          ? 'This registration, its MRN, visit number, token and receipt will be dated to the day above. Backdating is recorded in the audit log.'
+                          : 'Leave empty for today. A past date can be set for a registration written on paper earlier.'}
+                      </p>
+                    </>
+                  )}
+                </div>
+              )}
+
               {/* Submit */}
               <div className="flex justify-between gap-4 pt-4">
                 <Button
                   type="button"
                   variant="secondary"
                   onClick={form.handleSubmit(onSaveOnly)}
-                  disabled={submitting}
+                  disabled={submitting || isFutureDate}
                 >
                   {submitting ? (
                     <>
@@ -989,7 +1054,7 @@ export default function RegisterPatientPage() {
                   >
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={submitting}>
+                  <Button type="submit" disabled={submitting || isFutureDate}>
                     {submitting ? (
                       <>
                         <Loader2 className="h-4 w-4 mr-2 animate-spin" />

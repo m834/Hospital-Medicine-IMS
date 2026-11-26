@@ -29,8 +29,8 @@ export class VisitsService {
    * number that is still in use. A collision with a desk saving at the same
    * moment is retried by create().
    */
-  private async generateVisitNumber(db: Prisma.TransactionClient): Promise<string> {
-    const prefix = `PV-${localDateStamp()}-`;
+  private async generateVisitNumber(db: Prisma.TransactionClient, when?: Date): Promise<string> {
+    const prefix = `PV-${localDateStamp(when)}-`;
     const sequence = await nextNumberAfterHighest(db, 'visits', 'visit_number', prefix);
     return `${prefix}${String(sequence).padStart(4, '0')}`;
   }
@@ -46,16 +46,27 @@ export class VisitsService {
    * tx: run inside the caller's transaction — registration passes one so the
    * patient and the visit are saved together. The caller then owns the retry,
    * since a collision aborts the whole transaction.
+   *
+   * options.when: the moment of a backdated registration. The visit, its
+   * number, its token and its receipt are all dated to it. Only registration
+   * passes it, after checking who may backdate — it is never read off a
+   * request body.
    */
-  async create(createVisitDto: CreateVisitDto, tx?: Prisma.TransactionClient): Promise<any> {
+  async create(
+    createVisitDto: CreateVisitDto,
+    tx?: Prisma.TransactionClient,
+    options: { when?: Date } = {},
+  ): Promise<any> {
     if (!tx) {
       return retryOnUniqueViolation(() =>
-        this.prisma.$transaction((t) => this.create(createVisitDto, t), VISIT_TX),
+        this.prisma.$transaction((t) => this.create(createVisitDto, t, options), VISIT_TX),
       );
     }
 
     const db = tx;
-    const visitNumber = await this.generateVisitNumber(db);
+    const when = options.when;
+    const dated = when ? { visitDate: when, createdAt: when } : {};
+    const visitNumber = await this.generateVisitNumber(db, when);
 
     // Validate patient exists
     const patient = await db.patient.findUnique({
@@ -134,6 +145,7 @@ export class VisitsService {
           attendingDoctorId: createVisitDto.attendingDoctorId,
           tokenNumber: 0,
           consultationFee,
+          ...dated,
           chiefComplaint: createVisitDto.chiefComplaint,
           vitalSigns: createVisitDto.vitalSigns ? JSON.parse(JSON.stringify(createVisitDto.vitalSigns)) : {},
           notes: createVisitDto.notes,
@@ -158,6 +170,7 @@ export class VisitsService {
           EMERGENCY_REGISTRATION_FEE,
           ReceiptType.OTHER,
           'Emergency Registration Fee',
+          when,
         );
       }
 
@@ -180,16 +193,18 @@ export class VisitsService {
       throw new BadRequestException(`Clinic is not currently active`);
     }
 
-    // Get today's date for token generation
-    const today = new Date();
+    // The day the token belongs to: today, or the backdated day.
+    const today = new Date(when ?? new Date());
     today.setHours(0, 0, 0, 0);
+    const dayEnd = new Date(today);
+    dayEnd.setHours(23, 59, 59, 999);
 
-    // Check if max patients reached for today
+    // Check if max patients reached for that day
     if (clinic.maxPatientsPerDay) {
       const todayVisits = await db.visit.count({
         where: {
           clinicId: clinic.id,
-          visitDate: { gte: today },
+          visitDate: { gte: today, lte: dayEnd },
         },
       });
       if (todayVisits >= clinic.maxPatientsPerDay) {
@@ -217,6 +232,7 @@ export class VisitsService {
         tokenNumber: nextTokenNumber,
         tokenDate: localCalendarDay(today),
         status: TokenStatus.WAITING,
+        ...(when && { createdAt: when }),
       },
     });
 
@@ -234,6 +250,7 @@ export class VisitsService {
         attendingDoctorId: clinic.doctorId,
         tokenNumber: nextTokenNumber,
         consultationFee: clinic.opdFee,
+        ...dated,
         chiefComplaint: createVisitDto.chiefComplaint,
         vitalSigns: createVisitDto.vitalSigns ? JSON.parse(JSON.stringify(createVisitDto.vitalSigns)) : {},
         notes: createVisitDto.notes,
@@ -253,7 +270,7 @@ export class VisitsService {
       },
     });
 
-    await this.createOpdReceipt(db, visit, createVisitDto.registrarId);
+    await this.createOpdReceipt(db, visit, createVisitDto.registrarId, when);
 
     return {
       visit,
@@ -639,8 +656,8 @@ export class VisitsService {
   /**
    * Generate the next REC-YYYYMMDD-NNNN receipt number.
    */
-  private async nextReceiptNumber(db: Prisma.TransactionClient): Promise<string> {
-    const dateStr = localDateStamp();
+  private async nextReceiptNumber(db: Prisma.TransactionClient, when?: Date): Promise<string> {
+    const dateStr = localDateStamp(when);
     const lastReceipt = await db.receipt.findFirst({
       where: { receiptNumber: { startsWith: `REC-${dateStr}` } },
       orderBy: { receiptNumber: 'desc' },
@@ -660,11 +677,12 @@ export class VisitsService {
     amount: number,
     receiptType: ReceiptType,
     description: string,
+    when?: Date,
   ) {
     const existing = await db.receipt.findFirst({ where: { visitId: visit.id } });
     if (existing) return existing;
 
-    const receiptNumber = await this.nextReceiptNumber(db);
+    const receiptNumber = await this.nextReceiptNumber(db, when);
     return (db as any).receipt.create({
       data: {
         hospitalId: visit.hospitalId,
@@ -680,6 +698,7 @@ export class VisitsService {
         paidAmount: 0,
         paymentMethod: PaymentMethod.CASH,
         paymentStatus: PaymentStatus.UNPAID,
+        ...(when && { createdAt: when }),
       },
     });
   }
@@ -705,8 +724,13 @@ export class VisitsService {
    * The OPD consultation receipt for a clinic visit. `visit` must carry its
    * clinic with the clinic's department.
    */
-  private async createOpdReceipt(db: Prisma.TransactionClient, visit: any, generatedById: string) {
-    const receiptNumber = await this.nextReceiptNumber(db);
+  private async createOpdReceipt(
+    db: Prisma.TransactionClient,
+    visit: any,
+    generatedById: string,
+    when?: Date,
+  ) {
+    const receiptNumber = await this.nextReceiptNumber(db, when);
 
     return (db as any).receipt.create({
       data: {
@@ -723,6 +747,7 @@ export class VisitsService {
         paidAmount: 0,
         paymentMethod: PaymentMethod.CASH,
         paymentStatus: PaymentStatus.UNPAID,
+        ...(when && { createdAt: when }),
       },
     });
   }

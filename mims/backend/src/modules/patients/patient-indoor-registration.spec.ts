@@ -87,6 +87,7 @@ describe('PatientsService indoor registration', () => {
     expect(visitsService.create).toHaveBeenCalledWith(
       expect.objectContaining({ visitType: 'WARD_INDOOR', bedId: 'bed-1', wardId: 'room-1' }),
       tx,
+      { when: undefined }, // not backdated
     );
     expect(admissionsService.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -125,7 +126,7 @@ describe('PatientsService indoor registration', () => {
 
     expect(patient.id).toBe('patient-9');
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect(visitsService.create).toHaveBeenCalledWith(expect.anything(), tx);
+    expect(visitsService.create).toHaveBeenCalledWith(expect.anything(), tx, { when: undefined });
     expect(admissionsService.create).toHaveBeenCalledWith(
       expect.objectContaining({ patientId: 'patient-9' }),
       tx,
@@ -141,6 +142,7 @@ describe('PatientsService indoor registration', () => {
     expect(visitsService.create).toHaveBeenCalledWith(
       expect.objectContaining({ patientId: 'patient-1' }),
       tx,
+      { when: undefined }, // not backdated
     );
     expect(admissionsService.create).not.toHaveBeenCalled();
   });

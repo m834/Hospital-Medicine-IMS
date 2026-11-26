@@ -37,7 +37,7 @@ export class PatientsController {
       throw new BadRequestException('Hospital ID is required');
     }
     
-    return this.patientsService.create(createPatientDto, user.id, targetHospitalId);
+    return this.patientsService.create(createPatientDto, user.id, targetHospitalId, user);
   }
 
   @Get()

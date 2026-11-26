@@ -117,5 +117,14 @@ export class CreatePatientDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  /**
+   * Register on a past day (yyyy-mm-dd) — a registration written on paper
+   * earlier and entered now. Managers and admins only; see BACKDATE_ROLES.
+   * Omitted (or today) registers today.
+   */
+  @IsDateString({}, { message: 'Invalid registration date' })
+  @IsOptional()
+  registrationDate?: string;
 }
 

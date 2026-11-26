@@ -9,6 +9,8 @@ import { AdmissionsService } from '../admissions/admissions.service';
 import { AdmissionType, Prisma, VisitType } from '@prisma/client';
 import { mrnFilter } from '../../common/utils/mrn.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { resolveBackdate } from '../../common/utils/backdate.util';
+import { localDateStamp } from '../../common/utils/local-day.util';
 
 /**
  * A registration writes the patient and the visit (and, for indoor, the
@@ -31,6 +33,7 @@ export class PatientsService {
     userId: string,
     hospitalId: string,
     tx?: Prisma.TransactionClient,
+    when?: Date,
   ) {
     return this.visitsService.create({
       hospitalId,
@@ -45,7 +48,51 @@ export class PatientsService {
       chiefComplaint: createPatientDto.chiefComplaint,
       vitalSigns: createPatientDto.vitalSigns,
       notes: createPatientDto.notes,
-    }, tx);
+    }, tx, { when });
+  }
+
+  /**
+   * A backdated registration moves money and a head count into a day that may
+   * already have been reported on, so it is logged in the same transaction
+   * that saves it. Only admins can read the audit log.
+   */
+  private async auditBackdatedRegistration(
+    tx: Prisma.TransactionClient,
+    patient: { id: string; fullName: string; nrNumber: string },
+    visit: any,
+    when: Date,
+    isNewPatient: boolean,
+    user: { id: string; role?: string },
+    hospitalId: string,
+    requestedDate: string,
+  ) {
+    const enteredAt = new Date();
+    await tx.auditLog.create({
+      data: {
+        hospitalId,
+        userId: user.id,
+        action: 'BACKDATE',
+        module: 'Patients',
+        entityType: 'Patient',
+        entityId: patient.id,
+        description:
+          `${isNewPatient ? 'Registered' : 'Recorded a visit for'} ${patient.fullName} ` +
+          `${patient.nrNumber} backdated to ${localDateStamp(when)} — entered ` +
+          `${enteredAt.toISOString()} by ${user.role ?? 'unknown role'}` +
+          (visit?.visitNumber ? `, visit ${visit.visitNumber}` : '') +
+          (visit?.tokenNumber ? `, token ${visit.tokenNumber}` : ''),
+        beforeState: { enteredAt: enteredAt.toISOString(), requestedDate },
+        afterState: {
+          patientId: patient.id,
+          nrNumber: patient.nrNumber,
+          newPatient: isNewPatient,
+          visitId: visit?.id ?? null,
+          visitNumber: visit?.visitNumber ?? null,
+          registeredAt: when.toISOString(),
+          backdatedByDays: Math.round((enteredAt.getTime() - when.getTime()) / 86_400_000),
+        },
+      },
+    });
   }
 
   /**
@@ -165,8 +212,8 @@ export class PatientsService {
    * full MRN — must be unique; we check it against every existing MRN and
    * retry on collision.
    */
-  private async generateNRNumber(_hospitalId: string): Promise<string> {
-    const today = new Date();
+  private async generateNRNumber(_hospitalId: string, when?: Date): Promise<string> {
+    const today = when ?? new Date();
     const year = today.getFullYear();
     const month = String(today.getMonth() + 1).padStart(2, '0');
     const day = String(today.getDate()).padStart(2, '0');
@@ -187,9 +234,25 @@ export class PatientsService {
   /**
    * Register a new patient
    */
-  async create(createPatientDto: CreatePatientDto, userId: string, hospitalId: string) {
+  async create(
+    createPatientDto: CreatePatientDto,
+    userId: string,
+    hospitalId: string,
+    user?: { id: string; role?: string },
+  ) {
     const isIndoor = createPatientDto.visitType === VisitType.WARD_INDOOR;
     if (isIndoor) this.assertIndoorAdmissionFields(createPatientDto);
+
+    // A past registration day: managers and admins only (refused otherwise),
+    // null for today. An indoor registration admits the patient to a bed now,
+    // so it is never backdated.
+    const when = resolveBackdate(createPatientDto.registrationDate, user?.role, 'patient registration');
+    if (when && isIndoor) {
+      throw new BadRequestException(
+        'A Ward/Indoor registration admits the patient to a bed now and cannot be backdated.',
+      );
+    }
+    const auditor = { id: userId, role: user?.role };
 
     // Verify attending doctor if provided
     if (createPatientDto.attendingDoctorId) {
@@ -269,6 +332,22 @@ export class PatientsService {
         return existingPatient;
       }
 
+      if (when) {
+        // The visit and its audit entry are saved together.
+        await retryOnUniqueViolation(() =>
+          this.prisma.$transaction(async (tx) => {
+            const result = await this.createVisitForRegistration(
+              existingPatient.id, createPatientDto, userId, hospitalId, tx, when,
+            );
+            await this.auditBackdatedRegistration(
+              tx, existingPatient, result?.visit, when, false, auditor, hospitalId,
+              createPatientDto.registrationDate!,
+            );
+          }, REGISTRATION_TX),
+        );
+        return existingPatient;
+      }
+
       // Create visit for all other types (it saves and retries on its own)
       await this.createVisitForRegistration(existingPatient.id, createPatientDto, userId, hospitalId);
 
@@ -294,6 +373,7 @@ export class PatientsService {
       bed: createPatientDto.bed,
       attendingDoctorId: createPatientDto.attendingDoctorId || null,
       registeredBy: userId,
+      ...(when && { registeredAt: when }),
     };
 
     // The patient and their visit (and, for indoor, the admission) are saved
@@ -303,7 +383,7 @@ export class PatientsService {
     // the same moment retries the whole registration with fresh numbers; the
     // MRN is drawn again too, so a collision on it is covered the same way.
     return retryOnUniqueViolation(async () => {
-      const nrNumber = await this.generateNRNumber(hospitalId);
+      const nrNumber = await this.generateNRNumber(hospitalId, when ?? undefined);
 
       return this.prisma.$transaction(async (tx) => {
         const patient = await tx.patient.create({
@@ -314,7 +394,15 @@ export class PatientsService {
         if (isIndoor) {
           await this.createIndoorStay(tx, patient.id, createPatientDto, userId, hospitalId);
         } else {
-          await this.createVisitForRegistration(patient.id, createPatientDto, userId, hospitalId, tx);
+          const result = await this.createVisitForRegistration(
+            patient.id, createPatientDto, userId, hospitalId, tx, when ?? undefined,
+          );
+          if (when) {
+            await this.auditBackdatedRegistration(
+              tx, patient, result?.visit, when, true, auditor, hospitalId,
+              createPatientDto.registrationDate!,
+            );
+          }
         }
 
         return patient;
