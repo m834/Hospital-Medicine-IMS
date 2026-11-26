@@ -12,11 +12,12 @@ import { Input } from "@/components/ui/input";
 import { DateInput } from "@/components/ui/date-input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Checkbox } from "@/components/ui/checkbox";
 import { useDepartments, Department } from "@/hooks/use-departments";
 import { Search, Download, FileText, Calendar, User, TestTube, Printer } from "lucide-react";
 import { formatMRN, matchesMRN } from '@/lib/mrn';
 import { useLabRevenue, useServerDate } from "@/hooks/use-lab-revenue";
-import { printLabRevenueReport, printLabStaffDailySummary } from "@/lib/print-lab-revenue";
+import { flatLabRevenueTests, printLabRevenueReport, printLabStaffDailySummary } from "@/lib/print-lab-revenue";
 
 /** Two decimals, grouped — the same figures the printed report carries. */
 const formatMoney = (value: number) =>
@@ -48,9 +49,13 @@ export default function LabReportsPage() {
     setEndDate((current) => current || serverDate.today);
     setDatesDefaulted(true);
   }, [serverDate, datesDefaulted]);
-  // Lab revenue is reported one department at a time; nothing loads or prints
-  // until one is chosen.
+  // Lab revenue covers every department unless "Department" is ticked; then
+  // it covers the one chosen beside it, and nothing loads or prints until one
+  // is. "Category" only changes the layout: ticked, tests are grouped under
+  // their category with a subtotal each; unticked, they are one list.
+  const [byDepartment, setByDepartment] = useState(false);
   const [departmentId, setDepartmentId] = useState("");
+  const [byCategory, setByCategory] = useState(true);
 
   // Get hospital ID - Master/Super Admin use dropdown, others use user.hospitalId
   const hospitalId = selectedHospital?.id || user?.hospitalId;
@@ -76,13 +81,19 @@ export default function LabReportsPage() {
   const departments: Department[] = Array.isArray(departmentsData) ? departmentsData : [];
   const selectedDepartment = departments.find((department) => department.id === departmentId);
 
+  // A ticked box only filters once a department is picked beside it.
+  const activeDepartmentId = byDepartment ? departmentId : "";
+  const filterPending = byDepartment && !departmentId;
+
   const { data: revenue, isLoading: revenueLoading } = useLabRevenue({
     hospitalId,
     startDate: isOwnOrdersOnly ? undefined : startDate,
     endDate: isOwnOrdersOnly ? undefined : endDate,
-    departmentId: isOwnOrdersOnly ? undefined : departmentId,
-    enabled: isOwnOrdersOnly || !!departmentId,
+    departmentId: isOwnOrdersOnly ? undefined : activeDepartmentId,
+    enabled: isOwnOrdersOnly || !filterPending,
   });
+
+  const departmentLabel = activeDepartmentId ? selectedDepartment?.name : "All departments";
 
   const revenuePeriodLabel = useMemo(() => {
     if (!startDate || !endDate) return 'All dates';
@@ -254,13 +265,23 @@ export default function LabReportsPage() {
           <div>
             <CardTitle>Lab Revenue</CardTitle>
             <CardDescription>
-              {selectedDepartment ? `${selectedDepartment.name} · ` : ''}
-              {revenuePeriodLabel}
+              {departmentLabel} · {revenuePeriodLabel}
             </CardDescription>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2">
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="revenue-by-department"
+                checked={byDepartment}
+                onCheckedChange={(checked) => setByDepartment(checked === true)}
+              />
+              <Label htmlFor="revenue-by-department" className="cursor-pointer">
+                Department
+              </Label>
+            </div>
+            {byDepartment && (
             <Select value={departmentId} onValueChange={setDepartmentId}>
-              <SelectTrigger className="w-56">
+              <SelectTrigger className="w-56" aria-label="Department">
                 <SelectValue placeholder="Select a department" />
               </SelectTrigger>
               <SelectContent>
@@ -277,13 +298,24 @@ export default function LabReportsPage() {
                 )}
               </SelectContent>
             </Select>
+            )}
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id="revenue-by-category"
+                checked={byCategory}
+                onCheckedChange={(checked) => setByCategory(checked === true)}
+              />
+              <Label htmlFor="revenue-by-category" className="cursor-pointer">
+                Category
+              </Label>
+            </div>
             <Button
               variant="outline"
               size="sm"
-              disabled={!departmentId || !revenue || revenueLoading}
+              disabled={filterPending || !revenue || revenueLoading}
               onClick={() =>
                 revenue &&
-                printLabRevenueReport(revenue, selectedHospital?.name, selectedDepartment?.name)
+                printLabRevenueReport(revenue, selectedHospital?.name, departmentLabel, byCategory)
               }
             >
               <Printer className="mr-2 h-4 w-4" />
@@ -292,7 +324,7 @@ export default function LabReportsPage() {
           </div>
         </CardHeader>
         <CardContent>
-          {!departmentId ? (
+          {filterPending ? (
             <p className="py-6 text-center text-muted-foreground">
               Select a department to see and print its lab revenue.
             </p>
@@ -314,7 +346,15 @@ export default function LabReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {revenue.categories.map((category) => (
+                  {!byCategory && flatLabRevenueTests(revenue).map((test, index) => (
+                    <tr key={`${index}-${test.testName}-${test.unitPrice}`}>
+                      <td className="py-1.5">{test.testName}</td>
+                      <td className="py-1.5 text-right">{test.quantity}</td>
+                      <td className="py-1.5 text-right">{formatMoney(test.unitPrice)}</td>
+                      <td className="py-1.5 text-right">{formatMoney(test.total)}</td>
+                    </tr>
+                  ))}
+                  {byCategory && revenue.categories.map((category) => (
                     <Fragment key={category.category}>
                       <tr>
                         <td
@@ -359,7 +399,7 @@ export default function LabReportsPage() {
           <CardDescription>Tests created by each resource in this period, and their total amount.</CardDescription>
         </CardHeader>
         <CardContent>
-          {!departmentId ? (
+          {filterPending ? (
             <p className="py-6 text-center text-muted-foreground">
               Select a department above.
             </p>

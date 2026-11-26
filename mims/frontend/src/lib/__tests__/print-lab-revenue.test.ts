@@ -76,4 +76,22 @@ describe('printLabRevenueReport', () => {
 
     expect(html).not.toContain('Department:');
   });
+
+  it('prints category headings and subtotals by default', () => {
+    const html = capturePrintedHtml(() => printLabRevenueReport(report, 'Civil Hospital'));
+
+    expect(html).toContain('class="category"');
+    expect(html).toContain('Hematology subtotal');
+  });
+
+  it('prints every test in one list when categories are off', () => {
+    const html = capturePrintedHtml(() =>
+      printLabRevenueReport(report, 'Civil Hospital', 'All departments', false),
+    );
+
+    expect(html).not.toContain('class="category"');
+    expect(html).not.toContain('Hematology subtotal');
+    expect(html).toContain('CBC');
+    expect(html).toContain('GRAND TOTAL');
+  });
 });

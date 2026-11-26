@@ -99,12 +99,40 @@ export function printLabStaffDailySummary(
   printReceiptHtml(html);
 }
 
+/**
+ * Every test line of the report in one list, highest total first. The rows
+ * are the server's own lines, only taken out of their categories.
+ */
+export function flatLabRevenueTests(report: LabRevenueReport) {
+  return report.categories
+    .flatMap((category) => category.tests)
+    .sort((a, b) => b.total - a.total || a.testName.localeCompare(b.testName));
+}
+
+function flatTestRows(report: LabRevenueReport) {
+  return flatLabRevenueTests(report)
+    .map(
+      (test) => `
+        <tr>
+          <td>${escapeHtml(test.testName)}</td>
+          <td class="num">${test.quantity}</td>
+          <td class="num">${money(test.unitPrice)}</td>
+          <td class="num">${money(test.total)}</td>
+        </tr>`,
+    )
+    .join('');
+}
+
 export function printLabRevenueReport(
   report: LabRevenueReport,
   hospitalName: string | null | undefined,
   departmentName?: string | null,
+  /** False prints every test in one list, without category headings. */
+  groupByCategory = true,
 ) {
-  const categoryBlocks = report.categories
+  const categoryBlocks = !groupByCategory
+    ? flatTestRows(report)
+    : report.categories
     .map(
       (category) => `
         <tr class="category">
