@@ -200,6 +200,7 @@ model User {
   labSamplesCollected   LabOrder[]          @relation("LabSampleCollector")
   labResultsEntered     LabOrder[]          @relation("LabResultEnterer")
   labResultsApproved    LabOrder[]          @relation("LabResultApprover")
+  labOrdersDeleted      LabOrder[]          @relation("LabOrderDeleter")
   prescriptionMedicinesAdded PrescriptionMedicine[] @relation("PrescriptionMedicineAdder")
   prescriptionDispatches     PrescriptionDispatch[] @relation("PrescriptionDispatcher")
   // Attendance Module
@@ -1958,6 +1959,13 @@ model LabOrder {
   // Slip printing — a slip prints once; a reprint needs a manager or an admin
   slipPrintCount      Int            @default(0) @map("slip_print_count")
   slipLastPrintedAt   DateTime?      @map("slip_last_printed_at")
+  // Deleting only takes the order out of revenue: it is listed, printed and
+  // worked on as usual. Its receipt is moved off the receipts table into
+  // deletedReceipts, so no receipt-based report counts it; reviving puts the
+  // receipt back. Set together, cleared together.
+  deletedAt           DateTime?      @map("deleted_at")
+  deletedById         String?        @map("deleted_by_id")
+  deletedReceipts     Json?          @map("deleted_receipts")
   // Metadata
   version             Int            @default(1)
   createdAt           DateTime       @default(now()) @map("created_at")
@@ -1972,6 +1980,7 @@ model LabOrder {
   sampleCollectedBy User?    @relation("LabSampleCollector", fields: [sampleCollectedById], references: [id], onDelete: SetNull)
   resultsEnteredBy  User?    @relation("LabResultEnterer", fields: [resultsEnteredById], references: [id], onDelete: SetNull)
   resultsApprovedBy User?    @relation("LabResultApprover", fields: [resultsApprovedById], references: [id], onDelete: SetNull)
+  deletedBy         User?    @relation("LabOrderDeleter", fields: [deletedById], references: [id], onDelete: SetNull)
 
   @@unique([hospitalId, orderNumber])
   @@index([hospitalId])
@@ -1982,6 +1991,7 @@ model LabOrder {
   @@index([status])
   @@index([priority])
   @@index([createdAt])
+  @@index([deletedAt])
   @@map("lab_orders")
 }
 

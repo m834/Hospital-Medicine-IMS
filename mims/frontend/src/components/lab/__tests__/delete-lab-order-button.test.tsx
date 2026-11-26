@@ -1,12 +1,16 @@
 import * as React from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { DeleteLabOrderButton } from '../delete-lab-order-button';
+import { DeleteLabOrderButton, RestoreLabOrderButton } from '../delete-lab-order-button';
 
 const mockDelete = jest.fn();
+const mockPost = jest.fn();
 jest.mock('@/lib/api', () => ({
   __esModule: true,
-  default: { delete: (...args: any[]) => mockDelete(...args) },
+  default: {
+    delete: (...args: any[]) => mockDelete(...args),
+    post: (...args: any[]) => mockPost(...args),
+  },
   getErrorMessage: (error: any) => error?.message,
 }));
 
@@ -84,4 +88,48 @@ describe('DeleteLabOrderButton', () => {
       expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
     },
   );
+});
+
+describe('RestoreLabOrderButton', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPost.mockResolvedValue({ data: {} });
+  });
+
+  const renderRestore = (role = 'SUPER_ADMIN') => {
+    const onRestored = jest.fn();
+    render(<RestoreLabOrderButton order={order} user={{ role }} onRestored={onRestored} />);
+    return { onRestored };
+  };
+
+  it('asks first, then revives the order', async () => {
+    const { onRestored } = renderRestore();
+    fireEvent.click(screen.getByRole('button', { name: 'Revive LAB-20261007-0001' }));
+
+    expect(screen.getByText('Revive this lab test?')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^revive$/i }));
+    });
+
+    expect(mockPost).toHaveBeenCalledWith('/lab-orders/order-1/restore');
+    await waitFor(() => expect(onRestored).toHaveBeenCalledWith(order));
+  });
+
+  it('shows the server refusal and keeps the dialog open', async () => {
+    mockPost.mockRejectedValue(new Error('Lab test LAB-20261007-0001 is not deleted'));
+    const { onRestored } = renderRestore();
+    fireEvent.click(screen.getByRole('button', { name: 'Revive LAB-20261007-0001' }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^revive$/i }));
+    });
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('is not deleted');
+    expect(onRestored).not.toHaveBeenCalled();
+  });
+
+  it.each(['HOSPITAL_ADMIN', 'LAB_TECHNICIAN', 'REGISTRATION_STAFF'])('is hidden from %s', (role) => {
+    renderRestore(role);
+    expect(screen.queryByRole('button', { name: /revive/i })).not.toBeInTheDocument();
+  });
 });

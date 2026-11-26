@@ -35,7 +35,7 @@ export class PaymentsService {
           select: { operationPrice: true },
         }),
         this.prisma.labOrder.findMany({
-          where: { patientId, status: { not: 'CANCELLED' } },
+          where: { patientId, status: { not: 'CANCELLED' }, deletedAt: null },
           include: { labTest: { select: { price: true } } },
         }),
         this.prisma.issueTransaction.findMany({
@@ -104,7 +104,7 @@ export class PaymentsService {
         select: { operationPrice: true },
       }),
       this.prisma.labOrder.findMany({
-        where: { visitId, status: { not: 'CANCELLED' } },
+        where: { visitId, status: { not: 'CANCELLED' }, deletedAt: null },
         include: { labTest: { select: { price: true } } },
       }),
       this.prisma.issueTransaction.findMany({

@@ -608,7 +608,10 @@ export class LabOrdersService {
             role: true,
           } 
         },
+        deletedBy: { select: { fullName: true } },
       },
+      // The moved receipt copy is for reviving, not for the list.
+      omit: { deletedReceipts: true },
       orderBy: [
         { priority: 'desc' }, // STAT first, then URGENT, then ROUTINE
         { createdAt: 'desc' },
@@ -858,35 +861,19 @@ export class LabOrdersService {
   }
 
   /**
-   * Delete a lab order outright, with the receipt that was raised for it.
-   * Super admin only: a deleted order takes its money out of the revenue
-   * report, and its slip number is gone for good.
+   * Delete a lab order. Super admin only. The order stays everywhere exactly
+   * as before — listed, printable, workable — but counts in no revenue: its
+   * receipt is moved off the receipts table into the order's deletedReceipts,
+   * so every report built on receipts drops it too.
    *
-   * The receipt goes with it — otherwise the receipt would keep counting as
-   * money charged for a test that no longer exists. The two are removed in
-   * one transaction with an audit entry that holds a full copy of both, so
-   * the deletion can always be traced and, if need be, put back by hand.
+   * The receipt move, the mark and an audit entry holding a full copy of
+   * both happen in one transaction.
    */
   async deleteOrder(id: string, user: { id: string; role: string; hospitalId?: string | null }) {
-    if (!user || !LAB_ORDER_DELETE_ROLES.has(user.role)) {
-      throw new ForbiddenException('Only a super admin can delete a lab test');
-    }
+    const order = await this.loadOrderForSuperAdmin(id, user);
 
-    const order = await this.prisma.labOrder.findUnique({
-      where: { id },
-      include: {
-        labTest: { select: { testCode: true, testName: true, testCategory: true, price: true } },
-        patient: { select: { id: true, nrNumber: true, fullName: true } },
-      },
-    });
-
-    if (!order) {
-      throw new NotFoundException(`Lab order with ID ${id} not found`);
-    }
-
-    // A super admin tied to one hospital deletes only that hospital's work.
-    if (user.hospitalId && order.hospitalId !== user.hospitalId) {
-      throw new ForbiddenException('This lab order belongs to another hospital');
+    if (order.deletedAt) {
+      throw new BadRequestException(`Lab test ${order.orderNumber} is already deleted`);
     }
 
     // The receipt names its lab order only inside notes. Narrow by text, then
@@ -901,11 +888,22 @@ export class LabOrdersService {
     const receipts = candidates.filter((receipt) => this.readLabOrderId(receipt.notes) === order.id);
 
     const receiptNumbers = receipts.map((receipt) => receipt.receiptNumber);
-    const amount = Number(order.labTest?.price || 0);
+    const amount = receipts.length
+      ? receipts.reduce((sum, receipt) => sum + Number(receipt.totalAmount || 0), 0)
+      : Number(order.labTest?.price || 0);
+    const receiptCopies = JSON.parse(JSON.stringify(receipts));
 
     await this.prisma.$transaction([
       ...receipts.map((receipt) => this.prisma.receipt.delete({ where: { id: receipt.id } })),
-      this.prisma.labOrder.delete({ where: { id: order.id } }),
+      this.prisma.labOrder.update({
+        where: { id: order.id },
+        data: {
+          deletedAt: new Date(),
+          deletedById: user.id,
+          deletedReceipts: receiptCopies,
+          version: { increment: 1 },
+        },
+      }),
       this.prisma.auditLog.create({
         data: {
           hospitalId: order.hospitalId,
@@ -919,11 +917,11 @@ export class LabOrdersService {
             `${order.patient?.fullName} ${order.patient?.nrNumber} — status ${order.status}, ` +
             `${order.slipPrintCount} slip(s) printed, ` +
             (receiptNumbers.length
-              ? `receipt ${receiptNumbers.join(', ')} deleted`
+              ? `receipt ${receiptNumbers.join(', ')} taken out of revenue`
               : 'no receipt found') +
-            `, amount ${amount}`,
+            `, amount ${amount}. Kept in every list; not counted in revenue until revived.`,
           beforeState: JSON.parse(JSON.stringify({ order, receipts })),
-          afterState: Prisma.JsonNull,
+          afterState: { deleted: true, deletedById: user.id, receipts: receiptNumbers },
         },
       }),
     ]);
@@ -933,6 +931,136 @@ export class LabOrdersService {
       orderNumber: order.orderNumber,
       deletedReceipts: receiptNumbers,
     };
+  }
+
+  /**
+   * Revive a deleted lab order. Super admin only. Its receipt goes back on
+   * the receipts table, so the order counts in revenue again exactly as it
+   * did before. A receipt number taken by another receipt since is replaced
+   * with the next free number for the receipt's own day.
+   */
+  async restoreOrder(id: string, user: { id: string; role: string; hospitalId?: string | null }) {
+    const order = await this.loadOrderForSuperAdmin(id, user);
+
+    if (!order.deletedAt) {
+      throw new BadRequestException(`Lab test ${order.orderNumber} is not deleted`);
+    }
+
+    const copies: any[] = Array.isArray(order.deletedReceipts) ? (order.deletedReceipts as any[]) : [];
+
+    const restored = await this.prisma.$transaction(async (tx) => {
+      const receiptNumbers: string[] = [];
+      const renumbered: string[] = [];
+
+      for (const copy of copies) {
+        const createdAt = copy.createdAt ? new Date(copy.createdAt) : order.createdAt;
+
+        const [numberTaken, idTaken, visit, department] = await Promise.all([
+          tx.receipt.findUnique({ where: { receiptNumber: copy.receiptNumber }, select: { id: true } }),
+          copy.id ? tx.receipt.findUnique({ where: { id: copy.id }, select: { id: true } }) : null,
+          copy.visitId ? tx.visit.findUnique({ where: { id: copy.visitId }, select: { id: true } }) : null,
+          copy.departmentId
+            ? tx.department.findUnique({ where: { id: copy.departmentId }, select: { id: true } })
+            : null,
+        ]);
+
+        const receiptNumber = numberTaken
+          ? await this.generateReceiptNumber(tx, createdAt)
+          : copy.receiptNumber;
+        if (numberTaken) renumbered.push(`${copy.receiptNumber} -> ${receiptNumber}`);
+
+        await tx.receipt.create({
+          data: {
+            ...(copy.id && !idTaken && { id: copy.id }),
+            hospitalId: copy.hospitalId ?? order.hospitalId,
+            patientId: copy.patientId ?? order.patientId,
+            visitId: visit ? copy.visitId : null,
+            departmentId: department ? copy.departmentId : null,
+            generatedById: copy.generatedById ?? order.orderedById,
+            receiptNumber,
+            receiptType: copy.receiptType ?? ReceiptType.LAB_TEST,
+            description: copy.description ?? null,
+            amount: new Prisma.Decimal(copy.amount ?? 0),
+            discount: new Prisma.Decimal(copy.discount ?? 0),
+            tax: new Prisma.Decimal(copy.tax ?? 0),
+            totalAmount: new Prisma.Decimal(copy.totalAmount ?? 0),
+            paidAmount: new Prisma.Decimal(copy.paidAmount ?? 0),
+            paymentMethod: copy.paymentMethod ?? PaymentMethod.CASH,
+            paymentStatus: copy.paymentStatus ?? PaymentStatus.UNPAID,
+            paidAt: copy.paidAt ? new Date(copy.paidAt) : null,
+            notes: copy.notes ?? JSON.stringify({ labOrderId: order.id, labTestId: order.labTestId }),
+            createdAt,
+          },
+        });
+        receiptNumbers.push(receiptNumber);
+      }
+
+      await tx.labOrder.update({
+        where: { id: order.id },
+        data: {
+          deletedAt: null,
+          deletedById: null,
+          deletedReceipts: Prisma.DbNull,
+          version: { increment: 1 },
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          hospitalId: order.hospitalId,
+          userId: user.id,
+          action: 'RESTORE',
+          module: 'Lab Orders',
+          entityType: 'LabOrder',
+          entityId: order.id,
+          description:
+            `Revived lab order ${order.orderNumber} (${order.labTest?.testName}) for ` +
+            `${order.patient?.fullName} ${order.patient?.nrNumber} — ` +
+            (receiptNumbers.length
+              ? `receipt ${receiptNumbers.join(', ')} back in revenue`
+              : 'no receipt to put back') +
+            (renumbered.length ? ` (renumbered: ${renumbered.join(', ')})` : '') +
+            '. Counts in revenue again.',
+          beforeState: JSON.parse(
+            JSON.stringify({ deletedAt: order.deletedAt, deletedById: order.deletedById, receipts: copies }),
+          ),
+          afterState: { deleted: false, receipts: receiptNumbers },
+        },
+      });
+
+      return { receiptNumbers, renumbered };
+    });
+
+    return { id: order.id, orderNumber: order.orderNumber, ...restored };
+  }
+
+  /** The order a super admin may delete or revive, with what the audit names. */
+  private async loadOrderForSuperAdmin(
+    id: string,
+    user: { id: string; role: string; hospitalId?: string | null },
+  ) {
+    if (!user || !LAB_ORDER_DELETE_ROLES.has(user.role)) {
+      throw new ForbiddenException('Only a super admin can delete or revive a lab test');
+    }
+
+    const order = await this.prisma.labOrder.findUnique({
+      where: { id },
+      include: {
+        labTest: { select: { testCode: true, testName: true, testCategory: true, price: true } },
+        patient: { select: { id: true, nrNumber: true, fullName: true } },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException(`Lab order with ID ${id} not found`);
+    }
+
+    // A super admin tied to one hospital works only on that hospital's orders.
+    if (user.hospitalId && order.hospitalId !== user.hospitalId) {
+      throw new ForbiddenException('This lab order belongs to another hospital');
+    }
+
+    return order;
   }
 
   async cancelOrder(id: string) {
@@ -1198,6 +1326,8 @@ export class LabOrdersService {
       this.prisma.labOrder.findMany({
         where: {
           hospitalId,
+          // A deleted order stays in the Test List but earns nothing.
+          deletedAt: null,
           ...(orderedById && { orderedById }),
           ...(departmentId && { orderedBy: { departmentId } }),
           ...dateRange,

@@ -32,7 +32,11 @@ import {
 import { Search, Printer } from "lucide-react";
 import { formatMRN, matchesMRN } from "@/lib/mrn";
 import { printLabSlips } from "@/lib/lab-slip-print";
-import { DeleteLabOrderButton, type DeletableLabOrder } from "@/components/lab/delete-lab-order-button";
+import {
+  DeleteLabOrderButton,
+  RestoreLabOrderButton,
+  type DeletableLabOrder,
+} from "@/components/lab/delete-lab-order-button";
 
 /** Mirrors SLIP_REPRINT_ROLES on the server. */
 const LIST_ROLES: UserRole[] = [
@@ -89,11 +93,18 @@ export default function LabOrderListPage() {
   const [deletedNotice, setDeletedNotice] = useState("");
   const queryClient = useQueryClient();
 
-  /** Drop the deleted test from every lab list and the revenue report. */
-  const handleDeleted = (order: DeletableLabOrder) => {
-    setDeletedNotice(`${order.orderNumber} deleted.`);
+  /** Refresh every lab list and the revenue report after a delete or revive. */
+  const refreshLabData = () => {
     queryClient.invalidateQueries({ queryKey: ["labOrders"] });
     queryClient.invalidateQueries({ queryKey: ["lab-orders", "revenue"] });
+  };
+  const handleDeleted = (order: DeletableLabOrder) => {
+    setDeletedNotice(`${order.orderNumber} deleted. It stays in the list as usual but no longer counts in revenue.`);
+    refreshLabData();
+  };
+  const handleRestored = (order: DeletableLabOrder) => {
+    setDeletedNotice(`${order.orderNumber} revived. It counts in revenue again.`);
+    refreshLabData();
   };
 
   const hospitalId = user?.hospitalId || selectedHospital?.id;
@@ -293,7 +304,13 @@ export default function LabOrderListPage() {
                               ? "Reprint"
                               : "Print"}
                         </Button>
-                        <DeleteLabOrderButton order={order} user={user} onDeleted={handleDeleted} />
+                        {/* A deleted test looks and prints as usual; only the
+                            super admin's button differs: Revive instead of Delete. */}
+                        {order.deletedAt ? (
+                          <RestoreLabOrderButton order={order} user={user} onRestored={handleRestored} />
+                        ) : (
+                          <DeleteLabOrderButton order={order} user={user} onDeleted={handleDeleted} />
+                        )}
                         </div>
                       </TableCell>
                     </TableRow>

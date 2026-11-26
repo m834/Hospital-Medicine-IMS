@@ -643,6 +643,7 @@ export class AdmissionsService {
       where: {
         patientId,
         status: { not: 'CANCELLED' },
+        deletedAt: null, // a deleted lab test is not billed
         createdAt: { gte: admittedAt, lte: dischargedAt },
       },
       include: { labTest: { select: { price: true } } },

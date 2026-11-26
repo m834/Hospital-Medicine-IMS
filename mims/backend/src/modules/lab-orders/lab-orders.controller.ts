@@ -228,6 +228,12 @@ export class LabOrdersController {
     return this.labOrdersService.deleteOrder(id, user);
   }
 
+  /** Bring a deleted order back into revenue. Super admin only (service). */
+  @Post(':id/restore')
+  restoreOrder(@Param('id') id: string, @CurrentUser() user: any) {
+    return this.labOrdersService.restoreOrder(id, user);
+  }
+
   @Post(':id/cancel')
   cancelOrder(@Param('id') id: string) {
     return this.labOrdersService.cancelOrder(id);

@@ -32,6 +32,10 @@ export interface LabOrder {
   amountPaid: number;
   slipPrintCount: number;
   slipLastPrintedAt?: string;
+  /** Set when a super admin deleted it: shown and worked as usual, but counted in no revenue. */
+  deletedAt?: string | null;
+  deletedById?: string | null;
+  deletedBy?: { fullName: string } | null;
   version: number;
   createdAt: string;
   updatedAt: string;
