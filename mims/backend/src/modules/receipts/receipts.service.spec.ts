@@ -4,6 +4,9 @@ import { ReceiptsService } from './receipts.service';
 import { PrismaService } from '@/database/prisma.service';
 import { PaymentStatus, PaymentMethod, ReceiptType } from '@prisma/client';
 
+jest.mock('../../common/utils/document-number.util');
+const numbers = jest.requireMock('../../common/utils/document-number.util');
+
 describe('ReceiptsService', () => {
   let service: ReceiptsService;
   let prisma: PrismaService;
@@ -68,6 +71,7 @@ describe('ReceiptsService', () => {
       aggregate: jest.fn(),
       groupBy: jest.fn(),
     },
+    $transaction: jest.fn((fn: any) => fn(mockPrismaService)),
   };
 
   beforeEach(async () => {
@@ -146,22 +150,19 @@ describe('ReceiptsService', () => {
       );
     });
 
-    it('should increment receipt number from last receipt', async () => {
+    it('draws the receipt number inside the transaction that saves it', async () => {
       mockPrismaService.patient.findUnique.mockResolvedValue(mockPatient);
-      mockPrismaService.receipt.findFirst.mockResolvedValue({
-        receiptNumber: 'REC-20260119-0010',
-      });
-      mockPrismaService.receipt.create.mockResolvedValue({
-        ...mockReceipt,
-        receiptNumber: 'REC-20260119-0011',
-      });
+      mockPrismaService.receipt.create.mockResolvedValue(mockReceipt);
+      numbers.resetDocumentNumbers();
 
-      const result = await service.create(createDto);
+      await service.create(createDto);
 
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(numbers.nextReceiptNumber).toHaveBeenCalledWith(mockPrismaService);
       expect(prisma.receipt.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            receiptNumber: expect.stringMatching(/^REC-\d{8}-0011$/),
+            receiptNumber: expect.stringMatching(/^REC-\d{8}-0001$/),
           }),
         }),
       );

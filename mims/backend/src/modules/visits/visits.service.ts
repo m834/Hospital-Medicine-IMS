@@ -6,8 +6,9 @@ import {
 import { PrismaService } from '@/database/prisma.service';
 import { CreateVisitDto, UpdateVisitDto, VisitQueryDto } from './dto';
 import { VisitStatus, PaymentStatus, TokenStatus, ReceiptType, PaymentMethod, VisitType, Prisma } from '@prisma/client';
-import { localCalendarDay, localDateStamp } from '../../common/utils/local-day.util';
-import { nextNumberAfterHighest, retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { localCalendarDay } from '../../common/utils/local-day.util';
+import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextReceiptNumber, nextTokenNumber, nextVisitNumber } from '../../common/utils/document-number.util';
 
 // Flat fee (PKR) charged when an emergency patient is registered.
 const EMERGENCY_REGISTRATION_FEE = 20;
@@ -18,22 +19,6 @@ const VISIT_TX = { maxWait: 10_000, timeout: 20_000 };
 @Injectable()
 export class VisitsService {
   constructor(private readonly prisma: PrismaService) {}
-
-  /**
-   * Generate Visit Number in format: PV-YYYYMMDD-XXXX
-   *
-   * The highest PV- number already issued today, plus one. Visit numbers are
-   * unique across the whole database, so this reads every hospital's numbers,
-   * and it reads the highest rather than counting today's visits: a deleted
-   * patient takes their visits with them, and a count would then hand out a
-   * number that is still in use. A collision with a desk saving at the same
-   * moment is retried by create().
-   */
-  private async generateVisitNumber(db: Prisma.TransactionClient, when?: Date): Promise<string> {
-    const prefix = `PV-${localDateStamp(when)}-`;
-    const sequence = await nextNumberAfterHighest(db, 'visits', 'visit_number', prefix);
-    return `${prefix}${String(sequence).padStart(4, '0')}`;
-  }
 
   /**
    * Create a new visit with token generation
@@ -66,7 +51,7 @@ export class VisitsService {
     const db = tx;
     const when = options.when;
     const dated = when ? { visitDate: when, createdAt: when } : {};
-    const visitNumber = await this.generateVisitNumber(db, when);
+    const visitNumber = await nextVisitNumber(db, when);
 
     // Validate patient exists
     const patient = await db.patient.findUnique({
@@ -215,21 +200,14 @@ export class VisitsService {
     }
 
     // Generate token number for today
-    const lastToken = await db.token.findFirst({
-      where: {
-        clinicId: clinic.id,
-        tokenDate: localCalendarDay(today),
-      },
-      orderBy: { tokenNumber: 'desc' },
-    });
-    const nextTokenNumber = (lastToken?.tokenNumber || 0) + 1;
+    const tokenNumber = await nextTokenNumber(db, clinic.id, localCalendarDay(today));
 
     // Create token first
     const token = await db.token.create({
       data: {
         hospitalId: clinic.hospitalId,
         clinicId: clinic.id,
-        tokenNumber: nextTokenNumber,
+        tokenNumber,
         tokenDate: localCalendarDay(today),
         status: TokenStatus.WAITING,
         ...(when && { createdAt: when }),
@@ -248,7 +226,7 @@ export class VisitsService {
         visitType: VisitType.OPD,
         departmentId: clinic.departmentId,
         attendingDoctorId: clinic.doctorId,
-        tokenNumber: nextTokenNumber,
+        tokenNumber,
         consultationFee: clinic.opdFee,
         ...dated,
         chiefComplaint: createVisitDto.chiefComplaint,
@@ -275,7 +253,7 @@ export class VisitsService {
     return {
       visit,
       token: {
-        tokenNumber: nextTokenNumber,
+        tokenNumber,
         date: today,
         clinic: clinic.name,
         doctor: clinic.doctor.fullName,
@@ -654,19 +632,6 @@ export class VisitsService {
   }
 
   /**
-   * Generate the next REC-YYYYMMDD-NNNN receipt number.
-   */
-  private async nextReceiptNumber(db: Prisma.TransactionClient, when?: Date): Promise<string> {
-    const dateStr = localDateStamp(when);
-    const lastReceipt = await db.receipt.findFirst({
-      where: { receiptNumber: { startsWith: `REC-${dateStr}` } },
-      orderBy: { receiptNumber: 'desc' },
-    });
-    const sequence = lastReceipt ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1 : 1;
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
-  }
-
-  /**
    * Create a flat-amount receipt for a visit (e.g. the emergency registration fee).
    * Charged to the patient, recorded by the logged-in registrar.
    */
@@ -682,7 +647,7 @@ export class VisitsService {
     const existing = await db.receipt.findFirst({ where: { visitId: visit.id } });
     if (existing) return existing;
 
-    const receiptNumber = await this.nextReceiptNumber(db, when);
+    const receiptNumber = await nextReceiptNumber(db, when);
     return (db as any).receipt.create({
       data: {
         hospitalId: visit.hospitalId,
@@ -717,7 +682,9 @@ export class VisitsService {
       return existingReceipt;
     }
 
-    return retryOnUniqueViolation(() => this.createOpdReceipt(this.prisma, visit, generatedById));
+    return retryOnUniqueViolation(() =>
+      this.prisma.$transaction((tx) => this.createOpdReceipt(tx, visit, generatedById)),
+    );
   }
 
   /**
@@ -730,7 +697,7 @@ export class VisitsService {
     generatedById: string,
     when?: Date,
   ) {
-    const receiptNumber = await this.nextReceiptNumber(db, when);
+    const receiptNumber = await nextReceiptNumber(db, when);
 
     return (db as any).receipt.create({
       data: {

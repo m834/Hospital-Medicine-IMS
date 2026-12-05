@@ -3,6 +3,9 @@ import { BadRequestException, ForbiddenException, NotFoundException } from '@nes
 import { LabOrdersService } from './lab-orders.service';
 import { PrismaService } from '@/database/prisma.service';
 
+jest.mock('../../common/utils/document-number.util');
+const numbers = jest.requireMock('../../common/utils/document-number.util');
+
 /**
  * A super admin can delete any lab test from the Test List. Deleting is soft:
  * the order stays and works as before, but its receipt is moved onto the order
@@ -217,11 +220,12 @@ describe('LabOrdersService deleting and reviving a lab order', () => {
       prisma.receipt.findUnique.mockImplementation(({ where }: any) =>
         Promise.resolve(where.receiptNumber ? { id: 'someone-else' } : null),
       );
-      prisma.receipt.findFirst.mockResolvedValue({ receiptNumber: 'REC-20261007-0005' });
+      numbers.resetDocumentNumbers();
 
       const result = await service.restoreOrder('order-1', superAdmin);
 
-      expect(prisma.receipt.create.mock.calls[0][0].data.receiptNumber).toMatch(/^REC-\d{8}-0006$/);
+      expect(numbers.nextReceiptNumber).toHaveBeenCalledWith(prisma, new Date('2026-10-07T05:00:00.000Z'));
+      expect(prisma.receipt.create.mock.calls[0][0].data.receiptNumber).toBe('REC-20261007-0001');
       expect(result.renumbered).toHaveLength(1);
     });
 

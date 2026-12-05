@@ -5,33 +5,12 @@ import {
 import { PrismaService } from '@/database/prisma.service';
 import { CreateReceiptDto, ReceiptQueryDto } from './dto';
 import { PaymentStatus, PaymentMethod } from '@prisma/client';
-import { localDateStamp } from '../../common/utils/local-day.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextReceiptNumber } from '../../common/utils/document-number.util';
 
 @Injectable()
 export class ReceiptsService {
   constructor(private readonly prisma: PrismaService) {}
-
-  /**
-   * Generate receipt number
-   */
-  private async generateReceiptNumber(): Promise<string> {
-    const today = new Date();
-    const dateStr = localDateStamp(today);
-
-    const lastReceipt = await this.prisma.receipt.findFirst({
-      where: {
-        receiptNumber: { startsWith: `REC-${dateStr}` },
-      },
-      orderBy: { receiptNumber: 'desc' },
-    });
-
-    const sequence = lastReceipt
-      ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1
-      : 1;
-
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
-  }
 
   /**
    * Create a new receipt
@@ -58,9 +37,9 @@ export class ReceiptsService {
 
     // Create receipt. Its number is "highest so far + 1", so a number another
     // desk took at the same moment is drawn again.
-    return retryOnUniqueViolation(async () => {
-      const receiptNumber = await this.generateReceiptNumber();
-      return this.prisma.receipt.create({
+    return retryOnUniqueViolation(() => this.prisma.$transaction(async (tx) => {
+      const receiptNumber = await nextReceiptNumber(tx);
+      return tx.receipt.create({
         data: {
           hospitalId: createReceiptDto.hospitalId,
           patientId: createReceiptDto.patientId,
@@ -87,7 +66,7 @@ export class ReceiptsService {
           generatedBy: { select: { id: true, fullName: true } },
         },
       });
-    });
+    }));
   }
 
   /**

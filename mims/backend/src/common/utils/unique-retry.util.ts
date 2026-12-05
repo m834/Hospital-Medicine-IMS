@@ -27,34 +27,3 @@ export async function retryOnUniqueViolation<T>(run: () => Promise<T>, attempts 
     }
   }
 }
-
-/**
- * The next sequence for numbers shaped `<prefix><digits>` (e.g. PV-20261101-),
- * read as an integer so 10000 sorts after 9999 — ordering the strings would
- * not. Only numbers whose tail is all digits are considered.
- *
- * Must run inside a transaction. It first takes a transaction-scoped advisory
- * lock on this prefix, so desks saving at the same moment take their numbers
- * one after another instead of all reading the same highest number; the lock
- * is released when the transaction commits or rolls back, so a crash cannot
- * leave it held. Under READ COMMITTED the read after the lock sees the number
- * the previous holder just committed.
- */
-export async function nextNumberAfterHighest(
-  db: Prisma.TransactionClient,
-  table: 'visits',
-  column: 'visit_number',
-  prefix: string,
-): Promise<number> {
-  // Where the digits start. A literal, not a parameter: Prisma would send a
-  // number as bigint, and Postgres has no substring(text, bigint). It is
-  // computed here from our own prefix, never from input.
-  const digitsFrom = Prisma.raw(String(prefix.length + 1));
-  await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${table}:${prefix}`}))`;
-  const rows = await db.$queryRaw<{ highest: number | null }[]>`
-    SELECT MAX(CAST(substring(${Prisma.raw(column)} FROM ${digitsFrom}) AS INTEGER)) AS highest
-    FROM ${Prisma.raw(table)}
-    WHERE ${Prisma.raw(column)} LIKE ${`${prefix}%`}
-      AND substring(${Prisma.raw(column)} FROM ${digitsFrom}) ~ '^[0-9]+$'`;
-  return Number(rows[0]?.highest ?? 0) + 1;
-}

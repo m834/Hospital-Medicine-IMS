@@ -7,6 +7,9 @@ import { VisitsService } from './visits.service';
 import { PrismaService } from '@/database/prisma.service';
 import { VisitStatus, PaymentStatus, TokenStatus, PaymentMethod, VisitType } from '@prisma/client';
 
+jest.mock('../../common/utils/document-number.util');
+const numbers = jest.requireMock('../../common/utils/document-number.util');
+
 describe('VisitsService', () => {
   let service: VisitsService;
   let prisma: PrismaService;
@@ -105,10 +108,6 @@ describe('VisitsService', () => {
       create: jest.fn(),
       update: jest.fn(),
     },
-    // The highest PV- number already issued today: none yet.
-    $queryRaw: jest.fn().mockResolvedValue([{ highest: null }]),
-    // The lock taken before reading it.
-    $executeRaw: jest.fn().mockResolvedValue(1),
     $transaction: jest.fn((arg) => {
       // Handle both array pattern and callback pattern
       if (Array.isArray(arg)) {
@@ -119,6 +118,7 @@ describe('VisitsService', () => {
   };
 
   beforeEach(async () => {
+    numbers.resetDocumentNumbers();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         VisitsService,
@@ -241,16 +241,19 @@ describe('VisitsService', () => {
       expect(prisma.visit.create).toHaveBeenCalled();
     });
 
-    it('should increment token number from last token', async () => {
+    it('uses the token number drawn for the clinic and day', async () => {
       mockPrismaService.clinic.findUnique.mockResolvedValue(mockClinic);
       mockPrismaService.patient.findUnique.mockResolvedValue(mockPatient);
       mockPrismaService.visit.count.mockResolvedValue(5);
-      mockPrismaService.token.findFirst.mockResolvedValue({ tokenNumber: 10 });
+      numbers.nextTokenNumber.mockResolvedValueOnce(11);
       mockPrismaService.token.create.mockResolvedValue({ ...mockToken, tokenNumber: 11 });
       mockPrismaService.visit.create.mockResolvedValue({ ...mockVisit, tokenNumber: 11 });
 
       const result = await service.create(createDto);
 
+      expect(numbers.nextTokenNumber).toHaveBeenCalledWith(mockPrismaService, mockClinic.id, expect.any(Date));
+      expect(mockPrismaService.token.create.mock.calls[0][0].data.tokenNumber).toBe(11);
+      expect(mockPrismaService.visit.create.mock.calls[0][0].data.tokenNumber).toBe(11);
       expect(result.token.tokenNumber).toBe(11);
     });
   });
@@ -423,7 +426,7 @@ describe('VisitsService', () => {
         visits: [{ id: 'visit-1', patient: mockPatient }],
       };
       mockPrismaService.token.findFirst.mockResolvedValue(waitingToken);
-      mockPrismaService.$transaction.mockResolvedValue([{}, {}]);
+      mockPrismaService.$transaction.mockResolvedValueOnce([{}, {}]);
 
       const result = await service.callNext('clinic-1');
 
@@ -488,8 +491,7 @@ describe('VisitsService', () => {
           department: mockDepartment,
         },
       });
-      mockPrismaService.receipt.findFirst.mockResolvedValueOnce(null); // No existing receipt
-      mockPrismaService.receipt.findFirst.mockResolvedValueOnce(null); // No last receipt
+      mockPrismaService.receipt.findFirst.mockResolvedValueOnce(null);
       mockPrismaService.receipt.create.mockResolvedValue(mockReceiptCreated);
 
       const result = await service.generateReceipt('visit-1', 'staff-1');

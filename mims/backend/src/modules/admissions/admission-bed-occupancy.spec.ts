@@ -4,6 +4,8 @@ import { Prisma } from '@prisma/client';
 import { AdmissionsService } from './admissions.service';
 import { PrismaService } from '@/database/prisma.service';
 
+jest.mock('../../common/utils/document-number.util');
+
 /**
  * Admitting a patient must occupy their bed, and only a free bed can be
  * occupied. A room follows its beds: full only when every bed is taken.

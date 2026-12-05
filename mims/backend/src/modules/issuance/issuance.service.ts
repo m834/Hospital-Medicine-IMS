@@ -11,8 +11,8 @@ import { SearchIssuanceDto } from './dto/search-issuance.dto';
 import { Decimal } from '@prisma/client/runtime/library';
 import { PaymentMethod, PaymentStatus, Prisma, ReceiptType } from '@prisma/client';
 import { mrnFilter } from '../../common/utils/mrn.util';
-import { localDateStamp } from '../../common/utils/local-day.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextReceiptNumber } from '../../common/utils/document-number.util';
 
 @Injectable()
 export class IssuanceService {
@@ -229,7 +229,7 @@ export class IssuanceService {
         throw new BadRequestException('Department is required to generate pharmacy receipt');
       }
 
-      const receiptNumber = await this.generateReceiptNumber(tx);
+      const receiptNumber = await nextReceiptNumber(tx);
 
       const txAny = tx as any;
       await txAny.receipt.create({
@@ -258,21 +258,6 @@ export class IssuanceService {
     return this.findOne(issueTransaction.id, hospitalId);
   }
 
-  private async generateReceiptNumber(tx: Prisma.TransactionClient) {
-    const today = new Date();
-    const dateStr = localDateStamp(today);
-
-    const lastReceipt = await tx.receipt.findFirst({
-      where: { receiptNumber: { startsWith: `REC-${dateStr}` } },
-      orderBy: { receiptNumber: 'desc' },
-    });
-
-    const sequence = lastReceipt
-      ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1
-      : 1;
-
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
-  }
 
   async findAll(searchDto: SearchIssuanceDto, hospitalId: string) {
     const {

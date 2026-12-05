@@ -20,8 +20,8 @@ import {
   PaymentStatus,
   ReceiptType,
 } from '@prisma/client';
-import { localDateStamp } from '../../common/utils/local-day.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextReceiptNumber } from '../../common/utils/document-number.util';
 
 enum OperationPatientType {
   OPD = 'OPD',
@@ -102,24 +102,6 @@ export class OperationsService {
     if (hasConflict) {
       throw new ConflictException('Selected theatre is not available at this time');
     }
-  }
-
-  private async generateReceiptNumber(): Promise<string> {
-    const today = new Date();
-    const dateStr = localDateStamp(today);
-
-    const lastReceipt = await this.prisma.receipt.findFirst({
-      where: {
-        receiptNumber: { startsWith: `REC-${dateStr}` },
-      },
-      orderBy: { receiptNumber: 'desc' },
-    });
-
-    const sequence = lastReceipt
-      ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1
-      : 1;
-
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
   }
 
   async create(createDto: CreateOperationDto, createdById: string) {
@@ -246,10 +228,10 @@ export class OperationsService {
     const operationAmount = createDto.operationPrice ?? 0;
     // The receipt's number is "highest so far + 1"; one taken by another desk
     // at the same moment is drawn again.
-    await retryOnUniqueViolation(async () => {
-      const receiptNumber = await this.generateReceiptNumber();
+    await retryOnUniqueViolation(() => this.prisma.$transaction(async (tx) => {
+      const receiptNumber = await nextReceiptNumber(tx);
 
-      await this.prisma.receipt.create({
+      await tx.receipt.create({
         data: {
           hospitalId,
           patientId,
@@ -269,7 +251,7 @@ export class OperationsService {
           notes: createDto.notes,
         },
       });
-    });
+    }));
 
     return operation;
   }

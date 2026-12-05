@@ -3,6 +3,9 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { LabOrdersService } from './lab-orders.service';
 import { PrismaService } from '../../database/prisma.service';
 
+jest.mock('../../common/utils/document-number.util');
+const numbers = jest.requireMock('../../common/utils/document-number.util');
+
 /**
  * Booking a lab order on a past date. The rules being pinned here are the ones
  * that keep a backdated order honest: who may do it, that it cannot reach into
@@ -39,6 +42,7 @@ describe('LabOrdersService.create — backdating', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    numbers.resetDocumentNumbers();
 
     mockPrismaService.labOrder.findFirst.mockResolvedValue(null);
     mockPrismaService.labTest.findUnique.mockResolvedValue({

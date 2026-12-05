@@ -10,8 +10,9 @@ import { UpdateAdmissionDto } from './dto/update-admission.dto';
 import { DischargeAdmissionDto } from './dto/discharge-admission.dto';
 import { AdmissionQueryDto } from './dto/admission-query.dto';
 import { AdmissionStatus, BedStatus, RoomStatus, Prisma, ReceiptType, PaymentStatus, PaymentMethod } from '@prisma/client';
-import { localCalendarDay, localDateStamp } from '../../common/utils/local-day.util';
+import { localCalendarDay } from '../../common/utils/local-day.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextReceiptNumber } from '../../common/utils/document-number.util';
 
 @Injectable()
 export class AdmissionsService {
@@ -540,7 +541,7 @@ export class AdmissionsService {
       if (admission.bedId) await this.releaseBed(tx, admission.bedId);
       if (admission.roomId) await this.syncRoomStatus(tx, admission.roomId);
 
-      const receiptNumber = await this.generateReceiptNumber(tx);
+      const receiptNumber = await nextReceiptNumber(tx);
 
       const receiptNotes = JSON.stringify({
         roomCharges: roomCharges.toString(),
@@ -684,21 +685,5 @@ export class AdmissionsService {
       select: { consultationFee: true },
     });
     return new Prisma.Decimal(visit?.consultationFee || 0);
-  }
-
-  private async generateReceiptNumber(tx: Prisma.TransactionClient) {
-    const today = new Date();
-    const dateStr = localDateStamp(today);
-
-    const lastReceipt = await tx.receipt.findFirst({
-      where: { receiptNumber: { startsWith: `REC-${dateStr}` } },
-      orderBy: { receiptNumber: 'desc' },
-    });
-
-    const sequence = lastReceipt
-      ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1
-      : 1;
-
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
   }
 }

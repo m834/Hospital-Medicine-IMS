@@ -4,6 +4,9 @@ import { Prisma } from '@prisma/client';
 import { LabOrdersService } from './lab-orders.service';
 import { PrismaService } from '@/database/prisma.service';
 
+jest.mock('../../common/utils/document-number.util');
+const numbers = jest.requireMock('../../common/utils/document-number.util');
+
 /**
  * New Order books every test for a patient in one request: one order and one
  * receipt per test, all in one transaction, retried with fresh numbers when
@@ -21,8 +24,8 @@ describe('LabOrdersService booking several tests at once', () => {
   });
 
   const tx: any = {
-    labOrder: { findFirst: jest.fn(), create: jest.fn() },
-    receipt: { findFirst: jest.fn(), create: jest.fn() },
+    labOrder: { create: jest.fn() },
+    receipt: { create: jest.fn() },
     auditLog: { create: jest.fn() },
   };
   const prisma: any = {
@@ -48,14 +51,13 @@ describe('LabOrdersService booking several tests at once', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    numbers.resetDocumentNumbers();
     prisma.$transaction.mockImplementation((fn: (t: any) => any) => fn(tx));
     prisma.labTest.findMany.mockResolvedValue([
       labTest('test-cbc', 'Complete Blood Count', 300),
       labTest('test-lft', 'Liver Function Test', 450),
     ]);
     prisma.user.findUnique.mockResolvedValue({ departmentId: 'dept-lab' });
-    tx.labOrder.findFirst.mockResolvedValue({ orderNumber: 'LAB-20261008-0007' });
-    tx.receipt.findFirst.mockResolvedValue({ receiptNumber: 'REC-20261008-0041' });
     tx.labOrder.create.mockImplementation(({ data }: any) =>
       Promise.resolve({ id: `order-${data.orderNumber}`, ...data }),
     );
@@ -76,12 +78,20 @@ describe('LabOrdersService booking several tests at once', () => {
     expect(tx.receipt.create).toHaveBeenCalledTimes(2);
   });
 
-  it('numbers the orders one after another from the day’s last order', async () => {
+  it('draws an order and a receipt number for every test inside the transaction', async () => {
     const orders = await service.createBatch(dto, desk);
 
+    expect(numbers.nextLabOrderNumber).toHaveBeenCalledTimes(2);
+    expect(numbers.nextLabOrderNumber).toHaveBeenCalledWith(tx, 'hospital-1', expect.any(Date));
+    expect(numbers.nextReceiptNumber).toHaveBeenCalledTimes(2);
+    expect(numbers.nextReceiptNumber).toHaveBeenCalledWith(tx, expect.any(Date));
     expect(orders.map((o: any) => o.orderNumber)).toEqual([
-      expect.stringMatching(/^LAB-\d{8}-0008$/),
-      expect.stringMatching(/^LAB-\d{8}-0009$/),
+      expect.stringMatching(/^LAB-\d{8}-0001$/),
+      expect.stringMatching(/^LAB-\d{8}-0002$/),
+    ]);
+    expect(tx.receipt.create.mock.calls.map(([a]: any) => a.data.receiptNumber)).toEqual([
+      expect.stringMatching(/^REC-\d{8}-0001$/),
+      expect.stringMatching(/^REC-\d{8}-0002$/),
     ]);
   });
 

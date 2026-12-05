@@ -14,6 +14,7 @@ import { ApproveResultDto } from './dto/approve-result.dto';
 import { LabOrderStatus, TestPriority, ReceiptType, PaymentStatus, PaymentMethod, Prisma } from '@prisma/client';
 import { isUuid, mrnFilter } from '../../common/utils/mrn.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
+import { nextLabOrderNumber, nextReceiptNumber } from '../../common/utils/document-number.util';
 
 /**
  * Roles allowed to print a lab slip more than once. Everyone else gets the one
@@ -190,30 +191,6 @@ export class LabOrdersService {
       patientId = patient.id;
     }
 
-    // Generate order number: LAB-YYYYMMDD-XXXX, on the day the order is booked
-    const dateStr = this.localDateStamp(orderedAt);
-    
-    // Read inside the transaction, so a retry after a collision draws afresh.
-    const nextOrderNumber = async (db: Prisma.TransactionClient) => {
-      const lastOrder = await db.labOrder.findFirst({
-        where: {
-          hospitalId: createLabOrderDto.hospitalId,
-          orderNumber: {
-            startsWith: `LAB-${dateStr}`,
-          },
-        },
-        orderBy: { orderNumber: 'desc' },
-      });
-
-      let sequence = 1;
-      if (lastOrder) {
-        const lastSeq = parseInt(lastOrder.orderNumber.split('-')[2]);
-        sequence = lastSeq + 1;
-      }
-
-      return `LAB-${dateStr}-${sequence.toString().padStart(4, '0')}`;
-    };
-
     // Get test price for receipt
     const labTest = await this.prisma.labTest.findUnique({
       where: { id: createLabOrderDto.labTestId },
@@ -243,7 +220,7 @@ export class LabOrdersService {
     // desk at the same moment retries the whole booking with fresh numbers, as
     // createBatch() does.
     const labOrder = await retryOnUniqueViolation(() => this.prisma.$transaction(async (tx) => {
-      const orderNumber = await nextOrderNumber(tx);
+      const orderNumber = await nextLabOrderNumber(tx, createLabOrderDto.hospitalId, orderedAt);
 
       // orderedAt is the DTO's name for the booking date; the column is
       // createdAt, so it never reaches the row as an unknown field.
@@ -290,7 +267,7 @@ export class LabOrdersService {
         },
       });
 
-      const receiptNumber = await this.generateReceiptNumber(tx, orderedAt);
+      const receiptNumber = await nextReceiptNumber(tx, orderedAt);
 
       const txAny = tx as any;
       await txAny.receipt.create({
@@ -417,7 +394,6 @@ export class LabOrdersService {
       throw new BadRequestException('A lab test in this order belongs to another hospital');
     }
 
-    const dateStr = this.localDateStamp(orderedAt);
     const { tests, orderedAt: _orderedAt, ...common } = dto;
 
     const maxAttempts = 3;
@@ -425,17 +401,10 @@ export class LabOrdersService {
       try {
         return await this.prisma.$transaction(
           async (tx) => {
-            const lastOrder = await tx.labOrder.findFirst({
-              where: { hospitalId: dto.hospitalId, orderNumber: { startsWith: `LAB-${dateStr}` } },
-              orderBy: { orderNumber: 'desc' },
-            });
-            let sequence = lastOrder ? parseInt(lastOrder.orderNumber.split('-')[2]) + 1 : 1;
-
             const orders = [];
             for (const test of tests) {
               const labTest = testsById.get(test.labTestId)!;
-              const orderNumber = `LAB-${dateStr}-${String(sequence).padStart(4, '0')}`;
-              sequence += 1;
+              const orderNumber = await nextLabOrderNumber(tx, dto.hospitalId, orderedAt);
 
               const order = await tx.labOrder.create({
                 data: {
@@ -450,7 +419,7 @@ export class LabOrdersService {
                 include: LAB_ORDER_CREATED_INCLUDE,
               });
 
-              const receiptNumber = await this.generateReceiptNumber(tx, orderedAt);
+              const receiptNumber = await nextReceiptNumber(tx, orderedAt);
               const departmentId =
                 labTest.departmentId || visit?.departmentId || orderedBy?.departmentId || null;
 
@@ -487,7 +456,7 @@ export class LabOrdersService {
                     entityId: order.id,
                     description:
                       `Created lab order ${orderNumber} (${labTest.testName}) backdated to ` +
-                      `${dateStr} — entered ${enteredAt.toISOString()} ` +
+                      `${this.localDateStamp(orderedAt)} — entered ${enteredAt.toISOString()} ` +
                       `by ${user?.role ?? 'unknown role'}, receipt ${receiptNumber}, ` +
                       `amount ${Number(labTest.price || 0)}`,
                     beforeState: {
@@ -530,21 +499,6 @@ export class LabOrdersService {
         throw error;
       }
     }
-  }
-
-  private async generateReceiptNumber(tx: Prisma.TransactionClient, when: Date) {
-    const dateStr = this.localDateStamp(when);
-
-    const lastReceipt = await tx.receipt.findFirst({
-      where: { receiptNumber: { startsWith: `REC-${dateStr}` } },
-      orderBy: { receiptNumber: 'desc' },
-    });
-
-    const sequence = lastReceipt
-      ? parseInt(lastReceipt.receiptNumber.split('-')[2]) + 1
-      : 1;
-
-    return `REC-${dateStr}-${sequence.toString().padStart(4, '0')}`;
   }
 
   async findAll(
@@ -965,7 +919,7 @@ export class LabOrdersService {
         ]);
 
         const receiptNumber = numberTaken
-          ? await this.generateReceiptNumber(tx, createdAt)
+          ? await nextReceiptNumber(tx, createdAt)
           : copy.receiptNumber;
         if (numberTaken) renumbered.push(`${copy.receiptNumber} -> ${receiptNumber}`);
 
