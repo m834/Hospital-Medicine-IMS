@@ -3,6 +3,9 @@ import { SkipThrottle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { LoginDto, RegisterDto, RequestPasswordResetDto, ResetPasswordDto, ChangePasswordDto } from './dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { RolesGuard } from './guards/roles.guard';
+import { Roles } from './decorators/roles.decorator';
+import { UserRole } from '@prisma/client';
 import { CurrentUser } from './decorators/current-user.decorator';
 
 @Controller('auth')
@@ -14,8 +17,10 @@ export class AuthController {
    * Register a new user
    */
   @Post('register')
-  async register(@Body() registerDto: RegisterDto) {
-    return this.authService.register(registerDto);
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN)
+  async register(@Body() registerDto: RegisterDto, @CurrentUser() actor: any) {
+    return this.authService.register(registerDto, actor);
   }
 
   /**

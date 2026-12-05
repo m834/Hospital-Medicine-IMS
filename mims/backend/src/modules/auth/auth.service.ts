@@ -3,6 +3,7 @@ import {
   UnauthorizedException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -25,7 +26,14 @@ export class AuthService {
   /**
    * Register a new user
    */
-  async register(registerDto: RegisterDto) {
+  async register(
+    registerDto: RegisterDto,
+    actor: { id: string; role: string; hospitalId?: string | null },
+  ) {
+    if (registerDto.role === 'MASTER_ADMIN' && actor.role !== 'MASTER_ADMIN') {
+      throw new ForbiddenException('Only a MASTER_ADMIN can create a MASTER_ADMIN');
+    }
+
     // Check if user already exists
     const existingUser = await this.prisma.user.findUnique({
       where: { email: registerDto.email },
@@ -101,15 +109,23 @@ export class AuthService {
       },
     });
 
-    // Generate JWT token
-    const token = await this.generateToken(user);
-    const refreshToken = await this.generateRefreshToken(user);
+    const auditHospitalId = user.hospitalId ?? actor.hospitalId ?? null;
+    if (auditHospitalId) {
+      await this.prisma.auditLog.create({
+        data: {
+          hospitalId: auditHospitalId,
+          userId: actor.id,
+          action: 'CREATE',
+          module: 'Users',
+          entityType: 'User',
+          entityId: user.id,
+          description: `Registered user ${user.fullName} (${user.email}) as ${user.role}`,
+          afterState: JSON.parse(JSON.stringify(user)),
+        },
+      });
+    }
 
-    return {
-      user,
-      accessToken: token,
-      refreshToken,
-    };
+    return { user };
   }
 
   /**
