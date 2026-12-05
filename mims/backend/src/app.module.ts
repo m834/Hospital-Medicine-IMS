@@ -13,7 +13,6 @@ import { AuditInterceptor } from './common/interceptors/audit.interceptor';
 // Import feature modules
 import { AuthModule } from './modules/auth/auth.module';
 import { PatientsModule } from './modules/patients/patients.module';
-import { SyncModule } from './modules/sync/sync.module';
 import { MedicinesModule } from './modules/medicines/medicines.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { PrescriptionsModule } from './modules/prescriptions/prescriptions.module';
@@ -95,7 +94,6 @@ import appConfig from './config/app.config';
     // Feature modules
     AuthModule,
     PatientsModule,
-    SyncModule,
     MedicinesModule,
     InventoryModule,
     PrescriptionsModule,
