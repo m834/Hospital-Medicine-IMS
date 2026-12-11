@@ -166,7 +166,7 @@ describe('OfflineSyncService upload', () => {
 
       const [result] = await service.upload(device, [lab as any]);
 
-      expect(result).toEqual(expect.objectContaining({ status: 'rejected', error: expect.stringContaining('not on the server yet') }));
+      expect(result).toEqual(expect.objectContaining({ status: 'rejected', retryable: true, error: expect.stringContaining('not on the server yet') }));
       expect(labOrders.createBatch).not.toHaveBeenCalled();
     });
 

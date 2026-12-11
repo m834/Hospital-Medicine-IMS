@@ -12,7 +12,7 @@ import { OFFLINE_TOKEN_BASE, nextReceiptNumber, nextTokenNumber, nextVisitNumber
 import { OfflineVisitCapture, counterNumber, offlineFields } from '../offline/offline-capture';
 
 // Flat fee (PKR) charged when an emergency patient is registered.
-const EMERGENCY_REGISTRATION_FEE = 20;
+export const EMERGENCY_REGISTRATION_FEE = 20;
 
 // The visit, its token and its receipt are written together.
 const VISIT_TX = { maxWait: 10_000, timeout: 20_000 };

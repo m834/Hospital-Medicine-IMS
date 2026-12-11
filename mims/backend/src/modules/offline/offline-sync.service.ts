@@ -3,6 +3,7 @@ import { CounterDevice, Prisma, UserRole, VisitType } from '@prisma/client';
 import { PrismaService } from '@/database/prisma.service';
 import { PatientsService } from '../patients/patients.service';
 import { LabOrdersService } from '../lab-orders/lab-orders.service';
+import { EMERGENCY_REGISTRATION_FEE } from '../visits/visits.service';
 import { OfflineLabRecordDto, OfflineRecordDto, OfflineRegistrationRecordDto } from './dto/offline-upload.dto';
 
 export const COUNTER_ROLES: UserRole[] = [
@@ -19,7 +20,9 @@ const PATIENT_PAGE = 2000;
 
 export type UploadResult =
   | { id: string; status: 'saved' | 'already'; numbers: Record<string, unknown>; possibleDuplicates?: unknown[] }
-  | { id: string; status: 'rejected'; error: string };
+  | { id: string; status: 'rejected'; error: string; retryable?: boolean };
+
+class NotYetOnServer extends BadRequestException {}
 
 @Injectable()
 export class OfflineSyncService {
@@ -67,6 +70,7 @@ export class OfflineSyncService {
       serverTime: new Date().toISOString(),
       counter: { id: device.id, code: device.code, name: device.name },
       hospital,
+      emergencyFee: EMERGENCY_REGISTRATION_FEE,
       clinics: clinics.map((c) => ({
         id: c.id,
         name: c.name,
@@ -126,7 +130,12 @@ export class OfflineSyncService {
       } catch (error: any) {
         const message = error?.response?.message ?? error?.message ?? 'Could not save';
         this.logger.warn(`Counter ${device.code} record ${record.id} rejected: ${message}`);
-        results.push({ id: record.id, status: 'rejected', error: Array.isArray(message) ? message.join('; ') : String(message) });
+        results.push({
+          id: record.id,
+          status: 'rejected',
+          error: Array.isArray(message) ? message.join('; ') : String(message),
+          ...(error instanceof NotYetOnServer && { retryable: true }),
+        });
       }
     }
 
@@ -325,7 +334,7 @@ export class OfflineSyncService {
       where: { id: record.patientId, hospitalId: device.hospitalId },
       select: { id: true, nrNumber: true, fullName: true },
     });
-    if (!patient) throw new BadRequestException('The patient of this lab order is not on the server yet');
+    if (!patient) throw new NotYetOnServer('The patient of this lab order is not on the server yet');
 
     await this.labOrders.createBatch(
       {
