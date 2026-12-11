@@ -63,6 +63,7 @@ model Hospital {
   // Phase 3: Lab Services
   labTests           LabTest[]
   labOrders          LabOrder[]
+  counterDevices     CounterDevice[]
   // Attendance Module
   biometricDevices   BiometricDevice[]
   biometricEnrollments BiometricEnrollment[]
@@ -1109,6 +1110,11 @@ model Visit {
   prescriptions          Prescription[]
   prescriptionDispatches PrescriptionDispatch[]
 
+
+  offlineNumber     String?   @map("offline_number")
+  offlineDeviceId   String?   @map("offline_device_id")
+  offlineCapturedAt DateTime? @map("offline_captured_at")
+
   @@unique([clinicId, visitDate, tokenNumber])
   @@index([hospitalId])
   @@index([patientId])
@@ -1121,6 +1127,7 @@ model Visit {
   @@index([visitDate])
   @@index([paymentStatus])
   @@map("visits")
+  @@unique([hospitalId, offlineNumber])
 }
 
 // Token Model (Queue Management)
@@ -1211,6 +1218,11 @@ model Receipt {
   department  Department? @relation(fields: [departmentId], references: [id])
   generatedBy User       @relation("ReceiptsGenerated", fields: [generatedById], references: [id])
 
+
+  offlineNumber     String?   @map("offline_number")
+  offlineDeviceId   String?   @map("offline_device_id")
+  offlineCapturedAt DateTime? @map("offline_captured_at")
+
   @@index([hospitalId])
   @@index([patientId])
   @@index([visitId])
@@ -1219,6 +1231,7 @@ model Receipt {
   @@index([paymentStatus])
   @@index([createdAt])
   @@map("receipts")
+  @@unique([hospitalId, offlineNumber])
 }
 
 // ============================================
@@ -1982,6 +1995,11 @@ model LabOrder {
   resultsApprovedBy User?    @relation("LabResultApprover", fields: [resultsApprovedById], references: [id], onDelete: SetNull)
   deletedBy         User?    @relation("LabOrderDeleter", fields: [deletedById], references: [id], onDelete: SetNull)
 
+
+  offlineNumber     String?   @map("offline_number")
+  offlineDeviceId   String?   @map("offline_device_id")
+  offlineCapturedAt DateTime? @map("offline_captured_at")
+
   @@unique([hospitalId, orderNumber])
   @@index([hospitalId])
   @@index([patientId])
@@ -1993,6 +2011,7 @@ model LabOrder {
   @@index([createdAt])
   @@index([deletedAt])
   @@map("lab_orders")
+  @@unique([hospitalId, offlineNumber])
 }
 
 // ============================================
@@ -2605,4 +2624,40 @@ model ClientErrorLog {
   @@index([machineId, createdAt])
   @@index([kind, createdAt])
   @@map("client_error_logs")
+}
+
+model CounterDevice {
+  id               String     @id @default(uuid())
+  hospitalId       String     @map("hospital_id")
+  code             String
+  name             String
+  secretHash       String     @map("secret_hash")
+  registeredById   String     @map("registered_by_id")
+  appVersion       String?    @map("app_version")
+  lastSeenAt       DateTime?  @map("last_seen_at")
+  lastUploadAt     DateTime?  @map("last_upload_at")
+  pendingCount     Int        @default(0) @map("pending_count")
+  clockSkewSeconds Int?       @map("clock_skew_seconds")
+  revokedAt        DateTime?  @map("revoked_at")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  hospital  Hospital   @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  mrnLeases MrnLease[]
+
+  @@unique([hospitalId, code])
+  @@map("counter_devices")
+}
+
+model MrnLease {
+  code       String    @id
+  hospitalId String    @map("hospital_id")
+  deviceId   String    @map("device_id")
+  leasedAt   DateTime  @default(now()) @map("leased_at")
+  usedAt     DateTime? @map("used_at")
+
+  device CounterDevice @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, usedAt])
+  @@map("mrn_leases")
 }

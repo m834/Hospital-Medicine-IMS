@@ -13,6 +13,17 @@ type NumberedTable = keyof typeof NUMBER_COLUMN;
 
 const pad = (n: number) => String(n).padStart(4, '0');
 
+export const OFFLINE_TOKEN_BASE = 1000;
+
+export function offlineTokenNumber(counterCode: string, sequence: number): number {
+  const counter = Number(/^C(\d+)$/.exec(counterCode)?.[1]);
+  if (!Number.isInteger(counter) || counter < 1) throw new Error(`Invalid counter code ${counterCode}`);
+  if (!Number.isInteger(sequence) || sequence < 1 || sequence >= OFFLINE_TOKEN_BASE) {
+    throw new Error(`Offline token sequence out of range: ${sequence}`);
+  }
+  return counter * OFFLINE_TOKEN_BASE + sequence;
+}
+
 async function lock(db: Db, key: string) {
   await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
 }
@@ -74,7 +85,7 @@ export function nextLabOrderNumber(db: Db, hospitalId: string, when?: Date): Pro
 export async function nextTokenNumber(db: Db, clinicId: string, tokenDate: Date): Promise<number> {
   await lock(db, `tokens:${clinicId}:${tokenDate.toISOString().slice(0, 10)}`);
   const { _max } = await db.token.aggregate({
-    where: { clinicId, tokenDate },
+    where: { clinicId, tokenDate, tokenNumber: { lt: OFFLINE_TOKEN_BASE } },
     _max: { tokenNumber: true },
   });
   return (_max.tokenNumber ?? 0) + 1;

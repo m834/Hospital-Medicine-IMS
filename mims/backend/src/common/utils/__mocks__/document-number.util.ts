@@ -32,3 +32,6 @@ export const nextTokenNumber = jest.fn(async (_db: unknown, clinicId: string, to
 export function resetDocumentNumbers() {
   counters.clear();
 }
+
+export const OFFLINE_TOKEN_BASE = 1000;
+export const offlineTokenNumber = jest.fn((counterCode: string, sequence: number) => Number(counterCode.slice(1)) * 1000 + sequence);

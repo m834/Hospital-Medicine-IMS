@@ -19,6 +19,7 @@ describe('PatientsService indoor registration', () => {
   const tx: any = { patient: { create: jest.fn() } };
   const prisma: any = {
     patient: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn() },
+    mrnLease: { findUnique: jest.fn().mockResolvedValue(null) },
     user: { findFirst: jest.fn() },
     $transaction: jest.fn(),
   };
@@ -131,6 +132,14 @@ describe('PatientsService indoor registration', () => {
       expect.objectContaining({ patientId: 'patient-9' }),
       tx,
     );
+  });
+
+  it('never gives a new patient a code a counter holds in stock', async () => {
+    prisma.mrnLease.findUnique.mockResolvedValueOnce({ code: '482913' });
+
+    await service.create({ fullName: 'Sana Iqbal', visitType: 'OPD' } as any, 'user-1', 'hospital-1');
+
+    expect(prisma.mrnLease.findUnique).toHaveBeenCalledTimes(2);
   });
 
   it('saves an OPD patient and their visit in one transaction, with no admission', async () => {

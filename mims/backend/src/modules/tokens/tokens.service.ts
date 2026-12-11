@@ -3,6 +3,7 @@ import { PrismaService } from '@/database/prisma.service';
 import { TokenQueryDto } from './dto';
 import { TokenStatus } from '@prisma/client';
 import { localCalendarDay } from '../../common/utils/local-day.util';
+import { OFFLINE_TOKEN_BASE } from '../../common/utils/document-number.util';
 
 @Injectable()
 export class TokensService {
@@ -199,6 +200,7 @@ export class TokensService {
       where: {
         clinicId,
         tokenDate: localCalendarDay(today),
+        tokenNumber: { lt: OFFLINE_TOKEN_BASE },
       },
       orderBy: { tokenNumber: 'desc' },
     });

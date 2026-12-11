@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import {
+  OFFLINE_TOKEN_BASE,
+  offlineTokenNumber,
   nextLabOrderNumber,
   nextReceiptNumber,
   nextTokenNumber,
@@ -121,7 +123,7 @@ describe('document numbers', () => {
     await expect(nextTokenNumber(db, 'clinic-1', tokenDate)).resolves.toBe(5);
     expect(db.locks).toEqual(['tokens:clinic-1:2026-12-05']);
     expect(db.token.aggregate).toHaveBeenCalledWith({
-      where: { clinicId: 'clinic-1', tokenDate },
+      where: { clinicId: 'clinic-1', tokenDate, tokenNumber: { lt: OFFLINE_TOKEN_BASE } },
       _max: { tokenNumber: true },
     });
   });
@@ -130,5 +132,13 @@ describe('document numbers', () => {
     const db = fakeDb({}, null);
 
     await expect(nextTokenNumber(db, 'clinic-1', new Date(Date.UTC(2026, 11, 5)))).resolves.toBe(1);
+  });
+
+  it('gives each counter its own offline token range', () => {
+    expect(offlineTokenNumber('C01', 1)).toBe(1001);
+    expect(offlineTokenNumber('C07', 12)).toBe(7012);
+    expect(offlineTokenNumber('C20', 999)).toBe(20999);
+    expect(() => offlineTokenNumber('C07', 1000)).toThrow();
+    expect(() => offlineTokenNumber('X1', 1)).toThrow();
   });
 });

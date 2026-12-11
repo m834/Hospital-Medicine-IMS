@@ -221,11 +221,14 @@ export class PatientsService {
 
     for (let attempt = 0; attempt < 10; attempt++) {
       const code = this.randomCode(6);
-      const existing = await this.prisma.patient.findFirst({
-        where: { nrNumber: { endsWith: `-${code}` } },
-        select: { id: true },
-      });
-      if (!existing) return `MRN-${datePrefix}-${code}`;
+      const [existing, leased] = await Promise.all([
+        this.prisma.patient.findFirst({
+          where: { nrNumber: { endsWith: `-${code}` } },
+          select: { id: true },
+        }),
+        this.prisma.mrnLease.findUnique({ where: { code }, select: { code: true } }),
+      ]);
+      if (!existing && !leased) return `MRN-${datePrefix}-${code}`;
     }
     // Fallback with a longer code — effectively impossible to reach
     return `MRN-${datePrefix}-${this.randomCode(10)}`;
