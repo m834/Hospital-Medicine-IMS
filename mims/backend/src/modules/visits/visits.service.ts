@@ -8,7 +8,8 @@ import { CreateVisitDto, UpdateVisitDto, VisitQueryDto } from './dto';
 import { VisitStatus, PaymentStatus, TokenStatus, ReceiptType, PaymentMethod, VisitType, Prisma } from '@prisma/client';
 import { localCalendarDay } from '../../common/utils/local-day.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
-import { nextReceiptNumber, nextTokenNumber, nextVisitNumber } from '../../common/utils/document-number.util';
+import { OFFLINE_TOKEN_BASE, nextReceiptNumber, nextTokenNumber, nextVisitNumber } from '../../common/utils/document-number.util';
+import { OfflineVisitCapture, counterNumber, offlineFields } from '../offline/offline-capture';
 
 // Flat fee (PKR) charged when an emergency patient is registered.
 const EMERGENCY_REGISTRATION_FEE = 20;
@@ -40,7 +41,7 @@ export class VisitsService {
   async create(
     createVisitDto: CreateVisitDto,
     tx?: Prisma.TransactionClient,
-    options: { when?: Date } = {},
+    options: { when?: Date; offline?: OfflineVisitCapture } = {},
   ): Promise<any> {
     if (!tx) {
       return retryOnUniqueViolation(() =>
@@ -49,7 +50,9 @@ export class VisitsService {
     }
 
     const db = tx;
-    const when = options.when;
+    const offline = options.offline;
+    const when = options.when ?? offline?.capturedAt;
+    const offlineVisit = offline ? { id: offline.visitId, ...offlineFields(offline, offline.visitOfflineNumber) } : {};
     const dated = when ? { visitDate: when, createdAt: when } : {};
     const visitNumber = await nextVisitNumber(db, when);
 
@@ -131,6 +134,7 @@ export class VisitsService {
           tokenNumber: 0,
           consultationFee,
           ...dated,
+          ...offlineVisit,
           chiefComplaint: createVisitDto.chiefComplaint,
           vitalSigns: createVisitDto.vitalSigns ? JSON.parse(JSON.stringify(createVisitDto.vitalSigns)) : {},
           notes: createVisitDto.notes,
@@ -156,6 +160,7 @@ export class VisitsService {
           ReceiptType.OTHER,
           'Emergency Registration Fee',
           when,
+          offline,
         );
       }
 
@@ -174,7 +179,7 @@ export class VisitsService {
     if (!clinic) {
       throw new NotFoundException(`Clinic with ID ${createVisitDto.clinicId} not found`);
     }
-    if (clinic.status !== 'ACTIVE') {
+    if (clinic.status !== 'ACTIVE' && !offline) {
       throw new BadRequestException(`Clinic is not currently active`);
     }
 
@@ -185,7 +190,7 @@ export class VisitsService {
     dayEnd.setHours(23, 59, 59, 999);
 
     // Check if max patients reached for that day
-    if (clinic.maxPatientsPerDay) {
+    if (clinic.maxPatientsPerDay && !offline) {
       const todayVisits = await db.visit.count({
         where: {
           clinicId: clinic.id,
@@ -200,7 +205,9 @@ export class VisitsService {
     }
 
     // Generate token number for today
-    const tokenNumber = await nextTokenNumber(db, clinic.id, localCalendarDay(today));
+    const tokenNumber = offline
+      ? this.offlineToken(offline)
+      : await nextTokenNumber(db, clinic.id, localCalendarDay(today));
 
     // Create token first
     const token = await db.token.create({
@@ -229,6 +236,7 @@ export class VisitsService {
         tokenNumber,
         consultationFee: clinic.opdFee,
         ...dated,
+        ...offlineVisit,
         chiefComplaint: createVisitDto.chiefComplaint,
         vitalSigns: createVisitDto.vitalSigns ? JSON.parse(JSON.stringify(createVisitDto.vitalSigns)) : {},
         notes: createVisitDto.notes,
@@ -248,7 +256,7 @@ export class VisitsService {
       },
     });
 
-    await this.createOpdReceipt(db, visit, createVisitDto.registrarId, when);
+    await this.createOpdReceipt(db, visit, createVisitDto.registrarId, when, offline);
 
     return {
       visit,
@@ -635,6 +643,23 @@ export class VisitsService {
    * Create a flat-amount receipt for a visit (e.g. the emergency registration fee).
    * Charged to the patient, recorded by the logged-in registrar.
    */
+  private offlineToken(offline: OfflineVisitCapture): number {
+    const token = offline.tokenNumber;
+    const counter = counterNumber(offline.counterCode);
+    if (!Number.isInteger(token) || Math.floor(token! / OFFLINE_TOKEN_BASE) !== counter || token! % OFFLINE_TOKEN_BASE === 0) {
+      throw new BadRequestException(`Token ${token} is outside counter ${offline.counterCode}'s offline range`);
+    }
+    return token!;
+  }
+
+  private offlineReceipt(offline?: OfflineVisitCapture) {
+    if (!offline) return {};
+    if (!offline.receiptId || !offline.receiptOfflineNumber) {
+      throw new BadRequestException('An offline visit with a fee needs its receipt ID and offline number');
+    }
+    return { id: offline.receiptId, ...offlineFields(offline, offline.receiptOfflineNumber) };
+  }
+
   private async createFlatReceipt(
     db: Prisma.TransactionClient,
     visit: any,
@@ -643,6 +668,7 @@ export class VisitsService {
     receiptType: ReceiptType,
     description: string,
     when?: Date,
+    offline?: OfflineVisitCapture,
   ) {
     const existing = await db.receipt.findFirst({ where: { visitId: visit.id } });
     if (existing) return existing;
@@ -664,6 +690,7 @@ export class VisitsService {
         paymentMethod: PaymentMethod.CASH,
         paymentStatus: PaymentStatus.UNPAID,
         ...(when && { createdAt: when }),
+        ...this.offlineReceipt(offline),
       },
     });
   }
@@ -696,6 +723,7 @@ export class VisitsService {
     visit: any,
     generatedById: string,
     when?: Date,
+    offline?: OfflineVisitCapture,
   ) {
     const receiptNumber = await nextReceiptNumber(db, when);
 
@@ -715,6 +743,7 @@ export class VisitsService {
         paymentMethod: PaymentMethod.CASH,
         paymentStatus: PaymentStatus.UNPAID,
         ...(when && { createdAt: when }),
+        ...this.offlineReceipt(offline),
       },
     });
   }

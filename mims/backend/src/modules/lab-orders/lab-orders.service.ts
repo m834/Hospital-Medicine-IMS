@@ -15,6 +15,7 @@ import { LabOrderStatus, TestPriority, ReceiptType, PaymentStatus, PaymentMethod
 import { isUuid, mrnFilter } from '../../common/utils/mrn.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
 import { nextLabOrderNumber, nextReceiptNumber } from '../../common/utils/document-number.util';
+import { OfflineLabCapture, offlineFields } from '../offline/offline-capture';
 
 /**
  * Roles allowed to print a lab slip more than once. Everyone else gets the one
@@ -350,9 +351,13 @@ export class LabOrdersService {
    * the same moment can both reach for the same number; the database refuses
    * the second, and the whole booking is simply retried with fresh numbers.
    */
-  async createBatch(dto: CreateLabOrderBatchDto, user?: { id: string; role: string }) {
+  async createBatch(dto: CreateLabOrderBatchDto, user?: { id: string; role: string }, offline?: OfflineLabCapture) {
     const enteredAt = new Date();
-    const orderedAt = this.resolveOrderDate(dto.orderedAt, user);
+    const orderedAt = offline ? offline.capturedAt : this.resolveOrderDate(dto.orderedAt, user);
+    const offlineByTest = new Map((offline?.orders ?? []).map((o) => [o.labTestId, o]));
+    if (offline && dto.tests.some((t) => !offlineByTest.has(t.labTestId))) {
+      throw new BadRequestException('Every offline lab test needs its order ID, receipt ID and offline numbers');
+    }
 
     const labTestIds = dto.tests.map((test) => test.labTestId);
     if (new Set(labTestIds).size !== labTestIds.length) {
@@ -404,6 +409,7 @@ export class LabOrdersService {
             const orders = [];
             for (const test of tests) {
               const labTest = testsById.get(test.labTestId)!;
+              const offlineOrder = offlineByTest.get(test.labTestId);
               const orderNumber = await nextLabOrderNumber(tx, dto.hospitalId, orderedAt);
 
               const order = await tx.labOrder.create({
@@ -415,6 +421,7 @@ export class LabOrdersService {
                   priority: test.priority || TestPriority.ROUTINE,
                   status: LabOrderStatus.PENDING,
                   createdAt: orderedAt,
+                  ...(offlineOrder && { id: offlineOrder.orderId, ...offlineFields(offline!, offlineOrder.offlineNumber) }),
                 },
                 include: LAB_ORDER_CREATED_INCLUDE,
               });
@@ -441,11 +448,15 @@ export class LabOrdersService {
                   // Same day as its order, as create() does.
                   createdAt: orderedAt,
                   notes: JSON.stringify({ labOrderId: order.id, labTestId: labTest.id }),
+                  ...(offlineOrder && {
+                    id: offlineOrder.receiptId,
+                    ...offlineFields(offline!, offlineOrder.receiptOfflineNumber),
+                  }),
                 },
               });
 
               // Same audit trail a backdated single order leaves.
-              if (dto.orderedAt) {
+              if (dto.orderedAt && !offline) {
                 await tx.auditLog.create({
                   data: {
                     hospitalId: dto.hospitalId,

@@ -45,6 +45,7 @@ import { OperationsModule } from './modules/operations/operations.module';
 // Phase 3: Lab Services modules
 import { LabTestsModule } from './modules/lab-tests/lab-tests.module';
 import { CounterDevicesModule } from './modules/counter-devices/counter-devices.module';
+import { OfflineModule } from './modules/offline/offline.module';
 import { LabOrdersModule } from './modules/lab-orders/lab-orders.module';
 import { PayrollModule } from './modules/payroll/payroll.module';
 import { ExpenditureModule } from './modules/expenditure/expenditure.module';
@@ -128,6 +129,7 @@ import appConfig from './config/app.config';
     // Phase 3: Lab Services
     LabTestsModule,
     CounterDevicesModule,
+    OfflineModule,
     LabOrdersModule,
     // Attendance & HR
     AttendanceModule,

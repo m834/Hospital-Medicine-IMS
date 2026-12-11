@@ -11,6 +11,7 @@ import { mrnFilter } from '../../common/utils/mrn.util';
 import { retryOnUniqueViolation } from '../../common/utils/unique-retry.util';
 import { resolveBackdate } from '../../common/utils/backdate.util';
 import { localDateStamp } from '../../common/utils/local-day.util';
+import { OfflinePatientCapture, OfflineVisitCapture } from '../offline/offline-capture';
 
 /**
  * A registration writes the patient and the visit (and, for indoor, the
@@ -34,6 +35,7 @@ export class PatientsService {
     hospitalId: string,
     tx?: Prisma.TransactionClient,
     when?: Date,
+    offline?: OfflineVisitCapture,
   ) {
     return this.visitsService.create({
       hospitalId,
@@ -48,7 +50,7 @@ export class PatientsService {
       chiefComplaint: createPatientDto.chiefComplaint,
       vitalSigns: createPatientDto.vitalSigns,
       notes: createPatientDto.notes,
-    }, tx, { when });
+    }, tx, { when, offline });
   }
 
   /**
@@ -357,27 +359,7 @@ export class PatientsService {
       return existingPatient;
     }
 
-    const patientData: Omit<Prisma.PatientUncheckedCreateInput, 'nrNumber'> = {
-      hospitalId,
-      fullName: createPatientDto.fullName,
-      mobile: createPatientDto.mobile ?? null,
-      // Blank is stored as null, not '', so it never collides with another
-      // ID-less patient when the family key is looked up.
-      cnic: createPatientDto.cnic?.trim() || null,
-      idType: createPatientDto.idType ?? 'CNIC',
-      dob: createPatientDto.dob ? new Date(createPatientDto.dob) : null,
-      age: createPatientDto.age ?? null,
-      guardianType: createPatientDto.guardianType ?? null,
-      gender: createPatientDto.gender ?? 'MALE',
-      address: createPatientDto.address,
-      visitType: createPatientDto.visitType ?? 'OPD',
-      department: createPatientDto.department,
-      ward: createPatientDto.ward,
-      bed: createPatientDto.bed,
-      attendingDoctorId: createPatientDto.attendingDoctorId || null,
-      registeredBy: userId,
-      ...(when && { registeredAt: when }),
-    };
+    const patientData = this.patientData(createPatientDto, userId, hospitalId, when ?? undefined);
 
     // The patient and their visit (and, for indoor, the admission) are saved
     // together: a visit that fails — a refused admission, a bed taken — leaves
@@ -411,6 +393,88 @@ export class PatientsService {
         return patient;
       }, REGISTRATION_TX);
     });
+  }
+
+  private patientData(
+    dto: CreatePatientDto,
+    userId: string,
+    hospitalId: string,
+    when?: Date,
+  ): Omit<Prisma.PatientUncheckedCreateInput, 'nrNumber'> {
+    return {
+      hospitalId,
+      fullName: dto.fullName,
+      mobile: dto.mobile ?? null,
+      // Blank is stored as null, not '', so it never collides with another
+      // ID-less patient when the family key is looked up.
+      cnic: dto.cnic?.trim() || null,
+      idType: dto.idType ?? 'CNIC',
+      dob: dto.dob ? new Date(dto.dob) : null,
+      age: dto.age ?? null,
+      guardianType: dto.guardianType ?? null,
+      gender: dto.gender ?? 'MALE',
+      address: dto.address,
+      visitType: dto.visitType ?? 'OPD',
+      department: dto.department,
+      ward: dto.ward,
+      bed: dto.bed,
+      attendingDoctorId: dto.attendingDoctorId || null,
+      registeredBy: userId,
+      ...(when && { registeredAt: when }),
+    };
+  }
+
+  async createOffline(
+    dto: CreatePatientDto,
+    userId: string,
+    hospitalId: string,
+    offline: OfflinePatientCapture,
+  ) {
+    if (dto.visitType === VisitType.WARD_INDOOR) {
+      throw new BadRequestException('Ward/Indoor admission is online only and cannot be captured offline');
+    }
+    const when = offline.capturedAt;
+
+    return this.prisma.$transaction(async (tx) => {
+      let patient: any;
+      let possibleDuplicates: { id: string; nrNumber: string; fullName: string }[] = [];
+
+      if (offline.existingPatientId) {
+        patient = await tx.patient.findFirst({ where: { id: offline.existingPatientId, hospitalId } });
+        if (!patient) throw new NotFoundException(`Patient ${offline.existingPatientId} not found in this hospital`);
+      } else {
+        if (!offline.patientId || !offline.mrnCode) {
+          throw new BadRequestException('A new offline patient needs its ID and patient code');
+        }
+        const lease = await tx.mrnLease.findUnique({ where: { code: offline.mrnCode } });
+        if (!lease || lease.deviceId !== offline.deviceId) {
+          throw new BadRequestException(`Patient code ${offline.mrnCode} was not issued to counter ${offline.counterCode}`);
+        }
+        if (lease.usedAt) throw new BadRequestException(`Patient code ${offline.mrnCode} is already used`);
+
+        const cnic = dto.cnic?.trim() || null;
+        if (cnic) {
+          const family = await tx.patient.findMany({
+            where: { hospitalId, cnic, idType: dto.idType ?? 'CNIC', guardianType: dto.guardianType ?? null },
+            select: { id: true, nrNumber: true, fullName: true },
+          });
+          const name = this.normalizeName(dto.fullName);
+          possibleDuplicates = dto.guardianType ? family.filter((p) => this.normalizeName(p.fullName) === name) : family;
+        }
+
+        patient = await tx.patient.create({
+          data: {
+            ...this.patientData(dto, userId, hospitalId, when),
+            id: offline.patientId,
+            nrNumber: `MRN-${localDateStamp(when)}-${offline.mrnCode}`,
+          },
+        });
+        await tx.mrnLease.update({ where: { code: offline.mrnCode }, data: { usedAt: new Date() } });
+      }
+
+      await this.createVisitForRegistration(patient.id, dto, userId, hospitalId, tx, when, offline);
+      return { patient, possibleDuplicates };
+    }, REGISTRATION_TX);
   }
 
   /**
