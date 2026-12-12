@@ -158,6 +158,28 @@ describe('CounterDevicesService', () => {
       expect(prisma.$executeRaw).toHaveBeenCalled();
     });
 
+    it('adds at most 500 codes per call, so a big stock fills over a few calls without a long lock', async () => {
+      prisma.mrnLease.count.mockResolvedValue(0);
+      prisma.$queryRaw.mockResolvedValue([]);
+
+      await service.stockMrnCodes(device, 3000);
+
+      expect(prisma.$queryRaw.mock.calls[0].slice(1)[0]).toHaveLength(1000);
+      expect(prisma.mrnLease.createMany.mock.calls[0][0].data).toHaveLength(500);
+    });
+
+    it('asks for 3000 by default and never more than 5000', async () => {
+      prisma.mrnLease.count.mockResolvedValue(2990);
+      prisma.$queryRaw.mockResolvedValue([]);
+      await service.stockMrnCodes(device);
+      expect(prisma.mrnLease.createMany.mock.calls[0][0].data).toHaveLength(10);
+
+      prisma.mrnLease.createMany.mockClear();
+      prisma.mrnLease.count.mockResolvedValue(4995);
+      await service.stockMrnCodes(device, 999999);
+      expect(prisma.mrnLease.createMany.mock.calls[0][0].data).toHaveLength(5);
+    });
+
     it('draws nothing new when the stock is full', async () => {
       prisma.mrnLease.count.mockResolvedValue(300);
       prisma.mrnLease.findMany.mockResolvedValue([{ code: '000123' }]);

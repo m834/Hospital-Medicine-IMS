@@ -10,8 +10,9 @@ import { randomBytes, randomInt } from 'crypto';
 import * as argon2 from 'argon2';
 import { PrismaService } from '@/database/prisma.service';
 
-export const MRN_STOCK_TARGET = 300;
-const MRN_STOCK_MAX = 1000;
+export const MRN_STOCK_TARGET = 3000;
+export const MRN_STOCK_MAX = 5000;
+export const MRN_STOCK_STEP = 500;
 const ADMIN_ROLES = ['SUPER_ADMIN', 'HOSPITAL_ADMIN'];
 
 type Actor = { id: string; role: string; hospitalId?: string | null };
@@ -157,12 +158,12 @@ export class CounterDevicesService {
     await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('mrn_codes'))`;
       const inStock = await tx.mrnLease.count({ where: { deviceId: device.id, usedAt: null } });
-      let missing = want - inStock;
+      let missing = Math.min(want - inStock, MRN_STOCK_STEP);
       for (let round = 0; missing > 0 && round < 10; round += 1) {
         const candidates = [...new Set(Array.from({ length: missing * 2 }, () => String(randomInt(0, 1_000_000)).padStart(6, '0')))];
         const clashes = await tx.$queryRaw<{ code: string }[]>`
           SELECT c.code FROM unnest(${candidates}::text[]) AS c(code)
-          WHERE EXISTS (SELECT 1 FROM patients p WHERE p.nr_number LIKE '%-' || c.code)
+          WHERE c.code IN (SELECT right(p.nr_number, 6) FROM patients p)
              OR EXISTS (SELECT 1 FROM mrn_leases l WHERE l.code = c.code)`;
         const taken = new Set(clashes.map((r) => r.code));
         const fresh = candidates.filter((c) => !taken.has(c)).slice(0, missing);

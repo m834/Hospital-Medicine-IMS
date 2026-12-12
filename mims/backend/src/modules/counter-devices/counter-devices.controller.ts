@@ -5,7 +5,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
-import { CounterDevicesService } from './counter-devices.service';
+import { CounterDevicesService, MRN_STOCK_MAX } from './counter-devices.service';
 import { CounterDeviceGuard, CurrentCounter } from './counter-device.guard';
 
 class RegisterCounterDto {
@@ -38,7 +38,7 @@ class HeartbeatDto {
 class MrnStockDto {
   @IsInt()
   @Min(1)
-  @Max(1000)
+  @Max(MRN_STOCK_MAX)
   @IsOptional()
   target?: number;
 }
