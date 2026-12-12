@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { io, Socket } from 'socket.io-client';
 import api from '@/lib/api';
 import { getAccessToken } from '@/lib/auth';
-import { API_BASE_URL } from '@/lib/constants';
+import { API_BASE_URL, COUNTER_API_URL } from '@/lib/constants';
 
 // Socket.io connects to the server origin, not the REST prefix.
 const WS_URL = API_BASE_URL.replace(/\/api\/v\d+\/?$/, '');
@@ -68,7 +68,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     }
 
     // Open the realtime channel once (instant updates when the proxy allows it).
-    if (socket) return;
+    if (socket || COUNTER_API_URL) return;
     const token = getAccessToken();
     if (!token) return;
 

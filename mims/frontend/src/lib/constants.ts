@@ -4,7 +4,18 @@
  */
 
 // API Configuration
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
+declare global {
+  interface Window {
+    __MIMS_COUNTER_API_URL__?: string;
+  }
+}
+
+export const COUNTER_API_URL =
+  typeof window !== 'undefined' && typeof window.__MIMS_COUNTER_API_URL__ === 'string'
+    ? window.__MIMS_COUNTER_API_URL__
+    : undefined;
+
+export const API_BASE_URL = COUNTER_API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
 
 // Authentication
 export const AUTH_TOKENS = {
