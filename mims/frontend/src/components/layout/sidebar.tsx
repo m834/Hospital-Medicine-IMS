@@ -40,7 +40,7 @@ const menuItems: MenuItem[] = [
     label: 'System Users',
     href: '/dashboard/users',
     icon: UserCog,
-    roles: [UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN, UserRole.HOSPITAL_ADMIN]
+    roles: [UserRole.SUPER_ADMIN, UserRole.MASTER_ADMIN, UserRole.HOSPITAL_ADMIN, UserRole.REGISTRATION_STAFF_MANAGER]
   },
   {
     label: 'Notifications',

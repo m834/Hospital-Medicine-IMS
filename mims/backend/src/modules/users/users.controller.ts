@@ -23,6 +23,18 @@ export class UsersController {
   constructor(private readonly usersService: UsersService) {}
 
   /**
+   * GET /users/registration-staff
+   * The Registration Staff Manager's user list: Registration Staff and
+   * Registration Staff Managers of their own hospital (taken from the sign-in,
+   * never from the request). Declared before ':id' so it is not read as an id.
+   */
+  @Get('registration-staff')
+  @Roles(UserRole.REGISTRATION_STAFF_MANAGER)
+  async findRegistrationStaff(@Request() req: any) {
+    return this.usersService.findRegistrationStaff(req.user.id);
+  }
+
+  /**
    * GET /users/:id
    * Get single user by ID
    */
@@ -34,10 +46,12 @@ export class UsersController {
 
   /**
    * PATCH /users/:id
-   * Update user information
+   * Update user information. A Registration Staff Manager may only change the
+   * department of Registration Staff in their own hospital — enforced in the
+   * service.
    */
   @Patch(':id')
-  @Roles(UserRole.SUPER_ADMIN, UserRole.HOSPITAL_ADMIN)
+  @Roles(UserRole.SUPER_ADMIN, UserRole.HOSPITAL_ADMIN, UserRole.REGISTRATION_STAFF_MANAGER)
   async update(
     @Param('id') id: string,
     @Body() updateUserDto: UpdateUserDto,

@@ -27,7 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Search, UserPlus, Eye, Edit, Trash2, RefreshCw } from 'lucide-react';
+import { Search, UserPlus, Eye, Edit, Trash2, RefreshCw, Building2 } from 'lucide-react';
 import api, { getErrorMessage } from '@/lib/api';
 import { useHospitalStore } from '@/stores/hospital.store';
 import { useAuthStore } from '@/stores/auth.store';
@@ -35,6 +35,7 @@ import { UserRole } from '@/lib/constants';
 import { canModifyResources } from '@/lib/permissions';
 import { EditUserModal } from '@/components/modals/edit-user-modal';
 import { AddUserModal } from '@/components/modals/add-user-modal';
+import { ChangeDepartmentModal } from '@/components/modals/change-department-modal';
 
 interface User {
   id: string;
@@ -46,6 +47,7 @@ interface User {
   hospitalId: string;
   pharmacyId?: string;
   departmentId?: string;
+  subDepartmentId?: string;
   hospital?: {
     id: string;
     name: string;
@@ -84,6 +86,7 @@ export default function UsersPage() {
   const [editUserModal, setEditUserModal] = useState<User | null>(null);
   const [deleteUserModal, setDeleteUserModal] = useState<User | null>(null);
   const [addUserModal, setAddUserModal] = useState(false);
+  const [departmentUserModal, setDepartmentUserModal] = useState<User | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
@@ -93,6 +96,9 @@ export default function UsersPage() {
 
   const isSuperAdmin = user?.role === UserRole.SUPER_ADMIN;
   const canModify = user?.role ? canModifyResources(user.role as UserRole) : false;
+  // A Registration Staff Manager sees only registration users and may only
+  // change the department of Registration Staff — the server enforces both.
+  const isRegistrationManager = user?.role === UserRole.REGISTRATION_STAFF_MANAGER;
 
   useEffect(() => {
     fetchUsers();
@@ -104,7 +110,16 @@ export default function UsersPage() {
     try {
       let allUsers: User[] = [];
 
-      if (isSuperAdmin) {
+      if (isRegistrationManager) {
+        const response = await api.get('/users/registration-staff');
+        allUsers = (response.data || []).map((u: any) => ({
+          ...u,
+          hospital: {
+            id: u.hospitalId,
+            name: (user as any)?.hospitalName || 'My Hospital',
+          },
+        }));
+      } else if (isSuperAdmin) {
         // Super Admin: Filter by selected hospital or show all
         if (selectedHospital) {
           // Fetch users for selected hospital only
@@ -229,17 +244,21 @@ export default function UsersPage() {
         <div>
           <h1 className="text-3xl font-bold">Users Management</h1>
           <p className="text-muted-foreground mt-1">
-            {isSuperAdmin && selectedHospital
+            {isRegistrationManager
+              ? 'Registration staff in your hospital'
+              : isSuperAdmin && selectedHospital
               ? `Viewing users for ${selectedHospital.name}`
               : isSuperAdmin
               ? 'Viewing all users across all hospitals'
               : 'Manage users in your hospital'}
           </p>
         </div>
-        <Button onClick={() => setAddUserModal(true)}>
-          <UserPlus className="w-4 h-4 mr-2" />
-          Add User
-        </Button>
+        {!isRegistrationManager && (
+          <Button onClick={() => setAddUserModal(true)}>
+            <UserPlus className="w-4 h-4 mr-2" />
+            Add User
+          </Button>
+        )}
       </div>
 
       {/* Stats Cards */}
@@ -382,6 +401,16 @@ export default function UsersPage() {
                       >
                         <Eye className="w-4 h-4" />
                       </Button>
+                      {isRegistrationManager && user.role === UserRole.REGISTRATION_STAFF && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          title="Change department"
+                          onClick={() => setDepartmentUserModal(user)}
+                        >
+                          <Building2 className="w-4 h-4" />
+                        </Button>
+                      )}
                       {canModify && (
                         <>
                           <Button 
@@ -493,6 +522,13 @@ export default function UsersPage() {
         user={editUserModal}
         onClose={() => setEditUserModal(null)}
         onUserUpdated={fetchUsers}
+      />
+
+      {/* Change Department Modal (Registration Staff Manager) */}
+      <ChangeDepartmentModal
+        user={departmentUserModal}
+        onClose={() => setDepartmentUserModal(null)}
+        onUpdated={fetchUsers}
       />
 
       {/* Add User Modal */}

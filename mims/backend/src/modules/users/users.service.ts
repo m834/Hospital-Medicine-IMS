@@ -37,6 +37,44 @@ export class UsersService {
     return safe;
   }
 
+  /**
+   * Users a Registration Staff Manager sees: Registration Staff and
+   * Registration Staff Managers of their own hospital. The hospital comes from
+   * the manager's own record, never from the request.
+   */
+  async findRegistrationStaff(requestingUserId: string) {
+    const requester = await this.prisma.user.findUnique({
+      where: { id: requestingUserId },
+      select: { hospitalId: true },
+    });
+
+    if (!requester?.hospitalId) {
+      throw new ForbiddenException('You are not assigned to a hospital');
+    }
+
+    return this.prisma.user.findMany({
+      where: {
+        hospitalId: requester.hospitalId,
+        role: { in: [UserRole.REGISTRATION_STAFF, UserRole.REGISTRATION_STAFF_MANAGER] },
+      },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        status: true,
+        hospitalId: true,
+        departmentId: true,
+        subDepartmentId: true,
+        createdAt: true,
+        department: { select: { id: true, name: true, code: true } },
+        subDepartment: { select: { id: true, name: true, code: true } },
+      },
+      orderBy: { fullName: 'asc' },
+    });
+  }
+
   async findOne(id: string, requestingUserId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id },
@@ -82,7 +120,7 @@ export class UsersService {
     // Get the user being updated
     const userToUpdate = await this.prisma.user.findUnique({
       where: { id },
-      select: { hospitalId: true, role: true },
+      select: { hospitalId: true, role: true, fullName: true, department: { select: { name: true } } },
     });
 
     if (!userToUpdate) {
@@ -104,6 +142,31 @@ export class UsersService {
       // Hospital Admin cannot update SUPER_ADMIN users
       if (userToUpdate.role === UserRole.SUPER_ADMIN) {
         throw new ForbiddenException('You cannot update SUPER_ADMIN users');
+      }
+    }
+
+    // A Registration Staff Manager may only move Registration Staff of their
+    // own hospital to another department — nothing else about any user.
+    const isRegistrationManager = requestingUser.role === UserRole.REGISTRATION_STAFF_MANAGER;
+    if (isRegistrationManager) {
+      if (!requestingUser.hospitalId || requestingUser.hospitalId !== userToUpdate.hospitalId) {
+        throw new ForbiddenException('You can only update users in your own hospital');
+      }
+
+      if (userToUpdate.role !== UserRole.REGISTRATION_STAFF) {
+        throw new ForbiddenException('You can only change the department of Registration Staff');
+      }
+
+      const allowedFields = ['departmentId', 'subDepartmentId'];
+      const otherFields = Object.keys(updateUserDto).filter(
+        (key) => (updateUserDto as any)[key] !== undefined && !allowedFields.includes(key),
+      );
+      if (otherFields.length > 0) {
+        throw new ForbiddenException('You can only change the department of a user');
+      }
+
+      if (!updateUserDto.departmentId) {
+        throw new BadRequestException('Registration Staff must have a department');
       }
     }
 
@@ -130,15 +193,17 @@ export class UsersService {
     }
 
     // A department, and a sub-department under it, must be this hospital's.
+    let newDepartmentName: string | undefined;
     if (updateUserDto.departmentId) {
       const department = await this.prisma.department.findUnique({
         where: { id: updateUserDto.departmentId },
-        select: { hospitalId: true },
+        select: { hospitalId: true, name: true },
       });
 
       if (!department || department.hospitalId !== userToUpdate.hospitalId) {
         throw new BadRequestException('Department must belong to the same hospital as the user');
       }
+      newDepartmentName = department.name;
     }
 
     if (updateUserDto.subDepartmentId) {
@@ -206,9 +271,13 @@ export class UsersService {
         module: 'Users',
         entityType: 'User',
         entityId: id,
-        description: password
-          ? `Updated user ${updatedUser.email} and reset their password`
-          : `Updated user ${updatedUser.email}`,
+        description: isRegistrationManager
+          ? `Changed department of ${userToUpdate.fullName} (${updatedUser.email}) from ${
+              userToUpdate.department?.name ?? 'none'
+            } to ${newDepartmentName}`
+          : password
+            ? `Updated user ${updatedUser.email} and reset their password`
+            : `Updated user ${updatedUser.email}`,
         afterState: JSON.stringify({
           ...userFields,
           ...(password ? { password: '[REDACTED]' } : {}),

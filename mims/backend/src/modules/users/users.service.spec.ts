@@ -31,7 +31,7 @@ describe('UsersService', () => {
   };
 
   const prisma: any = {
-    user: { findUnique: jest.fn(), update: jest.fn(), delete: jest.fn() },
+    user: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), delete: jest.fn() },
     department: { findUnique: jest.fn() },
     subDepartment: { findUnique: jest.fn() },
     pharmacy: { findUnique: jest.fn() },
@@ -92,6 +92,74 @@ describe('UsersService', () => {
       await service.update('u1', { fullName: 'Sana I.' }, 'admin-1');
 
       expect(cache.delete).toHaveBeenCalledWith('user:auth:u1');
+    });
+  });
+
+  describe('Registration Staff Manager', () => {
+    const manager = { role: 'REGISTRATION_STAFF_MANAGER', hospitalId: 'h1' };
+    const asManager = (target: any) => {
+      prisma.user.findUnique.mockReset();
+      prisma.user.findUnique.mockResolvedValueOnce(manager).mockResolvedValueOnce(target);
+    };
+
+    it('moves Registration Staff of their hospital to another department and logs it', async () => {
+      asManager({ ...staff, fullName: 'Sana Iqbal', department: { name: 'OPD' } });
+      prisma.department.findUnique.mockResolvedValue({ hospitalId: 'h1', name: 'Emergency' });
+
+      await service.update('u1', { departmentId: 'd2', subDepartmentId: null }, 'mgr-1');
+
+      expect(prisma.user.update.mock.calls[0][0].data).toMatchObject({ departmentId: 'd2', subDepartmentId: null });
+      expect(prisma.auditLog.create.mock.calls[0][0].data.description).toBe(
+        'Changed department of Sana Iqbal (sana@x.pk) from OPD to Emergency',
+      );
+    });
+
+    it('cannot change anything but the department', async () => {
+      asManager(staff);
+
+      await expect(
+        service.update('u1', { departmentId: 'd2', role: 'HOSPITAL_ADMIN' as any }, 'mgr-1'),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('cannot change the department of a non-Registration-Staff user', async () => {
+      asManager({ hospitalId: 'h1', role: 'DOCTOR' });
+
+      await expect(service.update('u1', { departmentId: 'd2' }, 'mgr-1')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('cannot touch staff of another hospital', async () => {
+      asManager({ hospitalId: 'h2', role: 'REGISTRATION_STAFF' });
+
+      await expect(service.update('u1', { departmentId: 'd2' }, 'mgr-1')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('cannot leave Registration Staff without a department', async () => {
+      asManager(staff);
+
+      await expect(service.update('u1', { departmentId: null }, 'mgr-1')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it("lists only registration users of the manager's own hospital", async () => {
+      prisma.user.findUnique.mockReset();
+      prisma.user.findUnique.mockResolvedValueOnce(manager);
+      prisma.user.findMany.mockResolvedValue([]);
+
+      await service.findRegistrationStaff('mgr-1');
+
+      expect(prisma.user.findMany.mock.calls[0][0].where).toEqual({
+        hospitalId: 'h1',
+        role: { in: ['REGISTRATION_STAFF', 'REGISTRATION_STAFF_MANAGER'] },
+      });
     });
   });
 

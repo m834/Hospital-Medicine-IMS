@@ -46,7 +46,14 @@ export class SubDepartmentsController {
   }
 
   @Get('department/:departmentId')
-  @Roles(UserRole.MASTER_ADMIN, UserRole.SUPER_ADMIN, UserRole.HOSPITAL_ADMIN, UserRole.DEPARTMENT_ADMIN)
+  @Roles(
+    UserRole.MASTER_ADMIN,
+    UserRole.SUPER_ADMIN,
+    UserRole.HOSPITAL_ADMIN,
+    UserRole.DEPARTMENT_ADMIN,
+    // Picks a sub-department when moving Registration Staff to another department
+    UserRole.REGISTRATION_STAFF_MANAGER,
+  )
   findByDepartment(@Param('departmentId') departmentId: string, @Request() req: any) {
     return this.subDepartmentsService.findByDepartment(departmentId, req.user);
   }
