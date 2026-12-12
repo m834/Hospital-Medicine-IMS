@@ -105,7 +105,7 @@ describe('OfflineSyncService upload', () => {
 
   it.each([
     ['a capture time in the future', { capturedAt: new Date(now.getTime() + 3_600_000).toISOString() }, 'future'],
-    ['a capture older than 30 days', { capturedAt: new Date(now.getTime() - 40 * 86_400_000).toISOString() }, '30 days'],
+    ['a capture older than 180 days', { capturedAt: new Date(now.getTime() - 200 * 86_400_000).toISOString() }, '180 days'],
     ['an offline number of another counter', { visitOfflineNumber: 'OFF-C08-0001' }, 'OFF-C07-'],
     ['an indoor admission', { visitType: 'WARD_INDOOR' }, 'online only'],
   ])('rejects %s and carries on with the rest', async (_label, change, message) => {

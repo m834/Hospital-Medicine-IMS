@@ -14,7 +14,7 @@ export const COUNTER_ROLES: UserRole[] = [
   UserRole.LAB_TECHNICIAN,
 ];
 
-const MAX_AGE_DAYS = 30;
+const MAX_AGE_DAYS = 180;
 const MAX_FUTURE_MINUTES = 10;
 const PATIENT_PAGE = 2000;
 
@@ -108,6 +108,7 @@ export class OfflineSyncService {
         gender: true,
         age: true,
         mobile: true,
+        registeredAt: true,
         updatedAt: true,
       },
     });
