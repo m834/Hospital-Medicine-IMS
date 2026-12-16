@@ -123,7 +123,7 @@ CRON
   echo "Public key for the cloud setup (copy this whole line):"
   cat "$KEY.pub"
   echo
-  echo "On the cloud server run:  sudo bash cloud-mirror.sh setup \"$(cat "$KEY.pub")\""
+  echo "On the cloud server run:  sudo bash cloud-mirror.sh add-key \"$(cat "$KEY.pub")\""
   echo "Then here:                sudo bash $0 push-now"
 }
 

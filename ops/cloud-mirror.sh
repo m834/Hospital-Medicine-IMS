@@ -3,7 +3,8 @@
 # LAN database and keeps them in the separate database civil_mirror.
 # civil_mims_db (SULEMAN, live) is never read or written.
 #
-#   sudo bash cloud-mirror.sh setup "<LAN public key>"   once: mirror account, folders, cron jobs
+#   sudo bash cloud-mirror.sh setup ["<LAN public key>"] once: mirror account, folders, cron jobs
+#   sudo bash cloud-mirror.sh add-key "<LAN public key>" let the LAN server upload (key from lan-cloud-push.sh setup)
 #   sudo bash cloud-mirror.sh status                     last copy loaded, its age, what is waiting
 #   sudo bash cloud-mirror.sh apply                      load the newest received copy now (cron runs this)
 #   sudo bash cloud-mirror.sh check                      alert if no fresh copy in 26 hours (cron runs this)
@@ -134,10 +135,21 @@ status() {
   pgv "$MIRROR_DB" <<< "SELECT 'In $MIRROR_DB: ' || patients || ' patients, LAN copy of ' || lan_copied_at FROM mirror_info;" 2> /dev/null || echo "$MIRROR_DB does not exist yet."
 }
 
+add_key() {
+  local key="${1:-}"
+  [ "$(id -u)" -eq 0 ] || die "run add-key as root"
+  [[ "$key" =~ ^ssh-(ed25519|rsa)\ [A-Za-z0-9+/=]+ ]] || die "pass the LAN server's public key (printed by lan-cloud-push.sh setup)"
+  id "$MIRROR_USER" > /dev/null 2>&1 || die "run setup first"
+  local home; home=$(getent passwd "$MIRROR_USER" | cut -d: -f6)
+  echo "command=\"MIRROR_ROOT=$ROOT $INSTALLED receive\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty $key" > "$home/.ssh/authorized_keys"
+  chown "$MIRROR_USER" "$home/.ssh/authorized_keys"
+  chmod 0600 "$home/.ssh/authorized_keys"
+  log "the LAN key may now upload copies (and nothing else)"
+}
+
 setup() {
   local key="${1:-}"
   [ "$(id -u)" -eq 0 ] || die "run setup as root"
-  [[ "$key" =~ ^ssh-(ed25519|rsa)\ [A-Za-z0-9+/=]+ ]] || die "pass the LAN server's public key (printed by lan-cloud-push.sh setup)"
   docker inspect "$PG_CONTAINER" > /dev/null 2>&1 || die "database container $PG_CONTAINER not found (set PG_CONTAINER=...)"
   id "$MIRROR_USER" > /dev/null 2>&1 || useradd --create-home --shell /bin/sh "$MIRROR_USER"
   passwd -l "$MIRROR_USER" > /dev/null
@@ -148,9 +160,6 @@ setup() {
   chmod 0711 "$ROOT"
   local home; home=$(getent passwd "$MIRROR_USER" | cut -d: -f6)
   install -d -m 0700 -o "$MIRROR_USER" "$home/.ssh"
-  echo "command=\"MIRROR_ROOT=$ROOT $INSTALLED receive\",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty $key" > "$home/.ssh/authorized_keys"
-  chown "$MIRROR_USER" "$home/.ssh/authorized_keys"
-  chmod 0600 "$home/.ssh/authorized_keys"
   touch "$LOG"
   chmod 0666 "$LOG"
   cat > /etc/cron.d/mims-cloud-mirror <<CRON
@@ -158,7 +167,7 @@ setup() {
 17 * * * * root $INSTALLED check > /dev/null 2>&1
 CRON
   log "set up: account $MIRROR_USER may only upload into $INCOMING; copies load into $MIRROR_DB every 5 minutes; $PROTECTED_DB untouched"
-  echo "Done. Now run 'push-now' on the LAN server, then 'sudo bash $0 status' here."
+  if [ -n "$key" ]; then add_key "$key"; else echo "Next: sudo bash $0 add-key \"<key printed by lan-cloud-push.sh setup>\""; fi
 }
 
 case "${1:-}" in
@@ -167,5 +176,6 @@ case "${1:-}" in
   check) check ;;
   status) status ;;
   setup) setup "${2:-}" ;;
-  *) sed -n '2,11p' "$0"; exit 2 ;;
+  add-key) add_key "${2:-}" ;;
+  *) sed -n '2,12p' "$0"; exit 2 ;;
 esac
